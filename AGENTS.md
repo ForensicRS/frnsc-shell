@@ -3,8 +3,8 @@
 ## Project Overview
 
 frnsc-shell decodes Windows shell data: shell items, LNK files and Jump Lists, with the
-`windows.lnk` and `windows.jumplists` `forensic-rs` parsers; format openers; provider hooks are
-planned. It holds the ecosystem's only shell item decoder.
+`windows.lnk` and `windows.jumplists` `forensic-rs` parsers, format openers and provider hooks.
+It holds the ecosystem's only shell item decoder.
 
 **Depends on:** [`forensic-rs`](https://github.com/ForensicRS/forensic-rs) 0.14 and
 [`frnsc-ole`](https://github.com/ForensicRS/frnsc-ole) 0.1. Add no other dependency.
@@ -23,7 +23,7 @@ Apply the `forensic-rs-tool-review` skill (copied into `.claude/skills/`) to eve
   file directory walk that guards `OleFile::parse` and serves the probe), `automatic.rs`
   (`*.automaticDestinations-ms`, over `frnsc_ole::OleFile`), `custom.rs`
   (`*.customDestinations-ms`, with a signature search where the structure breaks).
-- `src/open/`: `format.rs` (the `FormatFactory` openers).
+- `src/open/`: `format.rs` (the `FormatFactory` openers), `hook.rs` (`LnkHook`, `JumpListHook`).
 - `src/parser/`: `find.rs` (which files a parser reads), `record.rs` (shared record fields),
   `lnk.rs` (`windows.lnk`), `jumplist.rs` (`windows.jumplists`).
 
@@ -40,6 +40,8 @@ Juntei, kumade or `ys-*` (RPL-1.5).
 ## Testing
 
 Test fixtures are built by test code (`tests/common/`); there are no dev-dependencies.
+`tests/evidence.rs` (ignored) runs the parsers over `FRNSC_SHELL_EVIDENCE`; `fuzz/` is its own
+workspace (nightly), with synthetic seeds only. Results of both are in `docs/backlog.md`.
 
 ## The gate
 

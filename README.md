@@ -62,9 +62,39 @@ charges it the file's size only.
 `x.automaticDestinations-ms/[jumplist]/0/file.path`. Build them with the **same access-checked
 filesystem** as the provider: they read the file through it. Each request decodes the file again.
 
+## What is and is not read
+
+**Read:** the link header, `LinkTargetIDList`, `LinkInfo`, `StringData` and the tracker,
+environment, icon environment, Darwin and known folder blocks; `DestList` versions 1, 3 and 4 with
+the link streams of an automatic list; the named and tasks categories of a custom list, and links
+found by signature where its structure breaks.
+
+**Not read, or only partly:**
+
+- Other extra data blocks (console, property store, shim, the second ID list and so on) are kept as
+  signature and size.
+- Records do not carry the icon environment, Darwin or known folder values, the header's
+  attributes, show command, hotkey and icon index, or the times of the single shell items. The
+  library has them on `ShellLink`.
+- Single-byte strings are read as Latin-1: the files do not name their code page.
+- A `DestList` of another version is an error; the link streams are still read.
+- The frequent and recent categories of a custom list only name the system's lists and hold no
+  links.
+- Nothing is recovered from slack: bytes after a link are reported, not decoded. Deleted files and
+  streams are not searched for.
+- The application behind a Jump List is not named, only its `jumplist.app_id`.
+
 ## Testing
 
 Fixtures are built by test code; the repository holds no evidence.
+
+```sh
+# Fuzzing (nightly and cargo-fuzz): id_list, lnk, destlist, custom. The corpus is not committed.
+cargo +nightly fuzz run lnk -- -max_total_time=600
+
+# Both parsers over your own collections: counts of records, errors and anomalies.
+FRNSC_SHELL_EVIDENCE=/path/to/collection cargo test --release --test evidence -- --ignored --nocapture
+```
 
 ## License
 

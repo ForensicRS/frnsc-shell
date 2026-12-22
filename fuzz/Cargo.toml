@@ -1,0 +1,43 @@
+[package]
+name = "frnsc-shell-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+frnsc-shell = { path = ".." }
+
+# Its own workspace: it needs a nightly toolchain and is not part of the gate.
+[workspace]
+
+[[bin]]
+name = "id_list"
+path = "fuzz_targets/id_list.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lnk"
+path = "fuzz_targets/lnk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "destlist"
+path = "fuzz_targets/destlist.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "custom"
+path = "fuzz_targets/custom.rs"
+test = false
+doc = false
+bench = false
