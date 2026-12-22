@@ -30,6 +30,7 @@ const UNICODE_AT: std::ops::Range<usize> = 268..788;
 /// The extra data of a link. Of a string stored both as single bytes and as Unicode, the
 /// Unicode one is kept.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ExtraData {
     pub tracker: Option<Tracker>,
     /// The target, with environment variables.
@@ -47,6 +48,7 @@ pub struct ExtraData {
 
 /// Where the Link Tracking service last knew the target.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Tracker {
     /// The NetBIOS name of the machine.
     pub machine_id: String,

@@ -27,6 +27,7 @@ const MAX_STRING: usize = 32_767;
 /// Where the target was. Of a string stored both as single bytes and as Unicode, the Unicode
 /// one is kept.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LinkInfo {
     /// `DRIVE_*` of `GetDriveType`: 2 removable, 3 fixed, 4 remote, 5 CD-ROM.
     pub drive_type: Option<u32>,

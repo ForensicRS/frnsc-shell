@@ -8,6 +8,7 @@ const PADDING: usize = 32;
 
 /// Where a target path was taken from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PathSource {
     LocalPath,
     NetworkPath,
@@ -33,6 +34,7 @@ impl PathSource {
 
 /// Something about a link worth an analyst's look. A fact, not a verdict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LnkAnomaly {
     /// Bytes after the terminal extra data block; see [has_trailing_data].
     TrailingData,

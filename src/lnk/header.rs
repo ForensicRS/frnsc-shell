@@ -13,6 +13,7 @@ pub(crate) const LINK_CLSID: [u8; 16] = [
 
 /// The fixed header of a link. The times and size are the target's.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LinkHeader {
     /// `LinkFlags`.
     pub flags: u32,

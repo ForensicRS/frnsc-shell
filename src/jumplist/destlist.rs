@@ -15,6 +15,7 @@ const TAIL_V3: usize = 4;
 
 /// One item of a Jump List.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DestEntry {
     /// Also the name, in lowercase hexadecimal, of the stream holding the entry's link.
     pub entry_number: u32,
@@ -36,6 +37,7 @@ pub struct DestEntry {
 
 /// A decoded `DestList` stream.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct DestList {
     pub version: u32,
     pub entries: Vec<DestEntry>,

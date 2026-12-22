@@ -13,6 +13,7 @@ const IS_UNICODE: u32 = 0x80;
 
 /// The strings of a link, as stored.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StringData {
     /// The description shown to the user.
     pub name: Option<String>,

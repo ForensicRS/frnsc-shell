@@ -24,6 +24,7 @@ const FAILED_READ_SLACK: usize = 1024 * 1024;
 
 /// A category of a custom destinations list.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Category {
     /// One the application named.
     Custom(String),
@@ -39,6 +40,7 @@ pub enum Category {
 
 /// One link of a custom destinations file.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct CustomEntry {
     /// `None` for a carved link: where it belonged is not known.
     pub category: Option<Category>,
@@ -54,6 +56,7 @@ pub struct CustomEntry {
 
 /// A decoded `*.customDestinations-ms` file.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct CustomDestinations {
     /// The categories whose start could be read, in order, with or without entries.
     pub categories: Vec<Category>,

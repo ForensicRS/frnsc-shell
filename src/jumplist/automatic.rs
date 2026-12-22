@@ -21,6 +21,7 @@ pub(crate) const DEST_LIST: &str = "DestList";
 
 /// One item of a Jump List: what `DestList` says of it, its link, or both.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct AutomaticEntry {
     /// `None` for a stream that no readable `DestList` entry names.
     pub dest: Option<DestEntry>,
@@ -34,6 +35,7 @@ pub struct AutomaticEntry {
 
 /// Why a `DestList` entry has no link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NoLink {
     /// The file has no stream for the entry.
     NoStream,
@@ -47,6 +49,7 @@ pub enum NoLink {
 
 /// A decoded `*.automaticDestinations-ms` file.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct AutomaticDestinations {
     /// The `DestList` entries in their order, then the streams it does not name. An `Err` is a
     /// stream without a `DestList` entry that could not be read as a link.
