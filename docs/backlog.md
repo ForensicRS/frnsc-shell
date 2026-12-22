@@ -22,10 +22,17 @@ The stream count is `7z l` over the automatic lists plus the link signatures in 
   the end of an earlier, longer link (path text, tracker block, property store, terminal
   block): the stream was not shortened when the link was rewritten. The error is correct.
 
+Run again after the final review's fixes: the same counts of records, errors and fields. The
+opener's probe takes every automatic list that has a `DestList` (77 of 85 and 11 of 11; the other
+8 have none). Every stream in the store's 160 automatic lists, listed by name with `7z l`, is
+`DestList` or an entry number.
+
 ## Fuzzing, 2026-12-22
 
 `cargo +nightly fuzz run <target> -- -max_total_time=600 -timeout=20 -max_len=65536` (cargo-fuzz
-0.13.2), the four targets in parallel, from synthetic seeds.
+0.13.2), from synthetic seeds. The first four targets ran in parallel; `automatic`, which goes
+through `frnsc_ole`, ran later, after the final review's fixes to the `LinkInfo` strings and the
+limits. The other four were not run again after them.
 
 | Target | Runs in 10 minutes | Findings |
 |---|---|---|
@@ -33,6 +40,7 @@ The stream count is `7z l` over the automatic lists plus the link signatures in 
 | `lnk` | 3,969,645 | none |
 | `destlist` | 3,357,405 | none |
 | `custom` | 1,047,562 | none |
+| `automatic` | 3,442,756 | none |
 
 ## Spot check against third-party tools, 2026-12-22
 
@@ -53,7 +61,13 @@ Tools run as black boxes: LnkParse3 1.7.0, dissect.target 3.25.2.dev106 and `7z`
 ## To do
 
 - Read the remnant of an earlier link after a stream's link: it can name an earlier target.
-- Fuzz `parse_automatic` (the compound file path); the targets cover the four decoders that take
-  a byte slice of their own format.
+- `JumpListHook` (and `LnkHook`) reads and decodes the whole file again on every request, up to
+  64 MiB for one field. Must be solved (a bounded cache, or decoding one entry) before a server
+  uses the hooks.
+- A truncated link in the carved part of a custom list may absorb the next link's extra blocks:
+  the re-read past the next header can take them, the tracker block (machine, droids) included, as
+  its own. Tell such a link apart, or stop its extra data at the next header.
+- Read `DestListPropertyStore`. The probe accepts the stream, but `parse_automatic` reports it as
+  a stream not named by an entry number. No list of the evidence store has one.
 - The parsers list every matching file before reading the first, so that list grows with the
   evidence.

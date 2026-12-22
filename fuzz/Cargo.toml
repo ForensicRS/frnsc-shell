@@ -36,6 +36,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "automatic"
+path = "fuzz_targets/automatic.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "custom"
 path = "fuzz_targets/custom.rs"
 test = false
