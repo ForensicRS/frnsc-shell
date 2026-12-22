@@ -4,7 +4,7 @@ Windows shell data: shell items, the building block of ShellBags, shortcuts (`.l
 Lists. Pure Rust, no Windows APIs.
 
 **Implements:** `ArtifactParserFactory` for shortcuts (`windows.lnk`) and Jump Lists
-(`windows.jumplists`). Format openers (`FormatFactory`) and provider hooks are planned.
+(`windows.jumplists`), and `FormatFactory` openers for both. Provider hooks are planned.
 
 Built on [`forensic-rs`](https://github.com/ForensicRS/forensic-rs). The decoder is a pure
 function over bytes, so it runs the same on a live system, a parsed image or a test fixture.
@@ -38,6 +38,18 @@ Besides the link's own, `lnk.anomalies` holds `missing_link` (a `DestList` entry
 listed) and `orphan_link` (a link that a `DestList` read in full does not list).
 `jumplist.category_type` is `custom` for a category the application named and `tasks` for its
 built-in list.
+
+## Opening one file
+
+`LnkFormatFactory`, `AutomaticDestinationsFormatFactory` and `CustomDestinationsFormatFactory`
+plug into a `MountResolver`. A link's attributes are its record fields, plus `lnk.errors`; a Jump
+List has one child link per entry, `jumplist.kind`, `jumplist.app_id` and `jumplist.errors`. The
+automatic destinations opener is named `frnsc-jumplist-automatic-destinations`, so that it wins
+over frnsc-ole's object opener.
+
+The openers also stay within the resolver's `Limits::materialize_in_memory_limit`: with the
+default limits, a Jump List over 32 MiB is not mounted as an object. The `windows.jumplists`
+parser reads up to 64 MiB.
 
 ## Testing
 

@@ -3,4 +3,4 @@
 mod find;
 pub(crate) mod jumplist;
 pub(crate) mod lnk;
-mod record;
+pub(crate) mod record;

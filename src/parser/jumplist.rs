@@ -277,7 +277,7 @@ fn unpaired(entry: &AutomaticEntry, dest_list_complete: bool) -> Option<&'static
 
 /// An error for the categories of a kind that is not known, which hold nothing to make a record
 /// of.
-fn unknown_categories(categories: &[Category]) -> Option<ForensicError> {
+pub(crate) fn unknown_categories(categories: &[Category]) -> Option<ForensicError> {
     let mut unknown = categories.iter().filter_map(|category| match category {
         Category::Unknown(identifier) => Some(*identifier),
         _ => None,
@@ -288,6 +288,13 @@ fn unknown_categories(categories: &[Category]) -> Option<ForensicError> {
         1 + unknown.count()
     );
     Some(ForensicError::invalid_format("JumpList", what))
+}
+
+/// The application a list is of, which its file name says.
+pub(crate) fn app_id(path: &FPath) -> Option<String> {
+    let (_, stem) = named(path)?;
+    let hex = (1..=16).contains(&stem.len()) && stem.bytes().all(|b| b.is_ascii_hexdigit());
+    hex.then_some(stem)
 }
 
 /// Whether the name is that of an automatic list, and what comes before its extension, in
@@ -302,10 +309,7 @@ fn named(path: &FPath) -> Option<(bool, String)> {
 fn fill(record: &mut ForensicData, found: &Found, entry: &Entry) {
     record.set(dictionary::EVENT_ACTION, "jump-list-entry");
     artifact_fields(record, found);
-    let app_id = named(&found.path).map(|(_, stem)| stem).filter(|stem| {
-        (1..=16).contains(&stem.len()) && stem.bytes().all(|b| b.is_ascii_hexdigit())
-    });
-    set_text(record, "jumplist.app_id", app_id);
+    set_text(record, "jumplist.app_id", app_id(&found.path));
     if let Some(link) = &entry.link {
         link_fields(record, link);
     }

@@ -51,6 +51,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WindowsUserAutomaticDestinationsJumpLists` and `WindowsUserCustomDestinationsJumpLists` are
   labelled with them.
 
+- Format openers (`LnkFormatFactory`, `AutomaticDestinationsFormatFactory`,
+  `CustomDestinationsFormatFactory`): a link is a `StructuredObject` with the parsers' link fields
+  as attributes, a Jump List one with a child link per entry. What could not be read is in
+  `lnk.errors` or `jumplist.errors`. Probes go by content. Files are read within the format's
+  limit and the resolver's `materialize_in_memory_limit`: with the default limits, a Jump List over
+  32 MiB is not mounted as an object (`windows.jumplists` reads up to 64 MiB). The automatic
+  destinations opener is `frnsc-jumplist-automatic-destinations`.
+- `CustomEntry::offset`, where a link starts in its file.
+
 ### Fixed
 
 - `parse_shell_item` no longer panics on a buffer of two bytes whose declared size is larger

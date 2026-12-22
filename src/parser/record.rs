@@ -4,7 +4,7 @@ use forensic_rs::dictionary;
 use forensic_rs::prelude::*;
 
 use super::find::Found;
-use crate::lnk::{LnkAnomaly, PathSource, ShellLink};
+use crate::lnk::{LnkAnomaly, PathSource, ShellLink, has_trailing_data};
 
 /// Where the record comes from: the artifact's path, how it was found and whose profile it is in.
 pub(super) fn artifact_fields(data: &mut ForensicData, found: &Found) {
@@ -30,7 +30,7 @@ fn profile(path: &str) -> Option<&str> {
 }
 
 /// What the link says about its target. Times and values that are not set are left out.
-pub(super) fn link_fields(data: &mut ForensicData, link: &ShellLink) {
+pub(crate) fn link_fields(data: &mut ForensicData, link: &ShellLink) {
     if let Some((path, source)) = link.target() {
         set_target(data, path, source);
     }
@@ -72,6 +72,16 @@ pub(super) fn link_fields(data: &mut ForensicData, link: &ShellLink) {
         set_text(data, "lnk.mac_address", tracker.mac_address());
     }
     set_anomalies(data, link.anomalies().iter().map(LnkAnomaly::as_str));
+}
+
+/// `lnk.anomalies` again, with `trailing_data`, for a link that does not fill its file. The
+/// file is `data`.
+pub(crate) fn trailing_data(record: &mut ForensicData, link: &ShellLink, data: &[u8]) {
+    if has_trailing_data(link, data) {
+        let mut anomalies = vec![LnkAnomaly::TrailingData];
+        anomalies.extend(link.anomalies());
+        set_anomalies(record, anomalies.iter().map(LnkAnomaly::as_str));
+    }
 }
 
 /// `file.path`, `file.name` and where they were taken from.

@@ -43,6 +43,8 @@ pub struct CustomEntry {
     /// `None` for a carved link: where it belonged is not known.
     pub category: Option<Category>,
     pub link: ShellLink,
+    /// Where the link starts in the file.
+    pub offset: usize,
     /// Found by its header signature, not by walking the file's structure.
     pub carved: bool,
 }
@@ -230,6 +232,7 @@ impl<'d> Walk<'d> {
         self.list.entries.push(CustomEntry {
             category: Some(category.clone()),
             link,
+            offset: start,
             carved: false,
         });
         if !ended {
@@ -296,6 +299,7 @@ impl<'d> Walk<'d> {
             self.list.entries.push(CustomEntry {
                 category: None,
                 link,
+                offset: start,
                 carved: true,
             });
         }

@@ -12,6 +12,7 @@ use forensic_rs::prelude::*;
 use crate::lnk::ShellLink;
 
 pub use automatic::{AutomaticDestinations, AutomaticEntry, NoLink, parse_automatic};
+pub(crate) use automatic::{has_dest_list, parse_compound};
 pub use custom::{Category, CustomDestinations, CustomEntry, parse_custom};
 pub use destlist::{DestEntry, DestList, parse_destlist};
 

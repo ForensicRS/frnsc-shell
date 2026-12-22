@@ -6,8 +6,8 @@ use forensic_rs::dictionary;
 use forensic_rs::prelude::*;
 
 use super::find::{Found, Selection, find};
-use super::record::{artifact_fields, damage, link_fields, set_anomalies};
-use crate::lnk::{LnkAnomaly, MAX_LNK_SIZE, ShellLink, has_trailing_data, parse_link};
+use super::record::{artifact_fields, damage, link_fields, trailing_data};
+use crate::lnk::{MAX_LNK_SIZE, ShellLink, parse_link};
 
 /// The ForensicArtifacts definitions with shortcuts at known places.
 const DEFINITIONS: &[&str] = &["WindowsUserRecentFiles", "WindowsStartupFolders"];
@@ -156,11 +156,7 @@ fn fill(
     record.set(dictionary::EVENT_ACTION, "link-recorded");
     artifact_fields(record, found);
     link_fields(record, link);
-    if has_trailing_data(link, data) {
-        let mut anomalies = vec![LnkAnomaly::TrailingData];
-        anomalies.extend(link.anomalies());
-        set_anomalies(record, anomalies.iter().map(LnkAnomaly::as_str));
-    }
+    trailing_data(record, link, data);
     // The record stands without them, so a filesystem that cannot tell is no error.
     if let Ok(metadata) = fs.metadata(found.path.as_path()) {
         if let Some(time) = metadata.times.created {

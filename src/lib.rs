@@ -7,6 +7,7 @@ mod idlist;
 mod item;
 mod jumplist;
 mod lnk;
+mod open;
 mod parser;
 
 pub use idlist::{IdList, MAX_ID_LIST_ITEMS, parse_id_list, push_segment};
@@ -19,6 +20,9 @@ pub use jumplist::{
 pub use lnk::{
     ExtraData, LinkHeader, LinkInfo, LnkAnomaly, MAX_EXTRA_BLOCKS, MAX_LNK_SIZE, PathSource,
     ShellLink, StringData, Tracker, has_trailing_data, is_link_header, parse_link,
+};
+pub use open::format::{
+    AutomaticDestinationsFormatFactory, CustomDestinationsFormatFactory, LnkFormatFactory,
 };
 pub use parser::jumplist::{FIELDS as JUMPLIST_FIELDS, JumpListParserFactory};
 pub use parser::lnk::{FIELDS as LNK_FIELDS, LnkParserFactory};

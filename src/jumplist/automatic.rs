@@ -56,6 +56,11 @@ pub struct AutomaticDestinations {
 /// Decodes a whole `*.automaticDestinations-ms` file. An `Err` means there is no compound file
 /// to read, or it is over a limit.
 pub fn parse_automatic(data: Vec<u8>) -> ForensicResult<AutomaticDestinations> {
+    parse_compound(data).map(|(list, _)| list)
+}
+
+/// The only way a compound file is opened here: `OleFile::parse` behind the guards.
+fn open_compound(data: Vec<u8>) -> ForensicResult<OleFile> {
     if data.len() > MAX_JUMPLIST_SIZE {
         return Err(ForensicError::limit_exceeded(
             ARTIFACT,
@@ -66,9 +71,19 @@ pub fn parse_automatic(data: Vec<u8>) -> ForensicResult<AutomaticDestinations> {
         ));
     }
     check_directory(&data)?;
+    OleFile::parse(data)
+}
+
+/// Whether `data` is a compound file that can be opened and has a `DestList` stream.
+pub(crate) fn has_dest_list(data: Vec<u8>) -> bool {
+    open_compound(data).is_ok_and(|ole| ole.stream_names().any(|name| name == DEST_LIST))
+}
+
+/// [parse_automatic], and the compound file it read, for its streams.
+pub(crate) fn parse_compound(data: Vec<u8>) -> ForensicResult<(AutomaticDestinations, OleFile)> {
     let budget = data.len() as u64;
     let mut streams = Streams {
-        ole: OleFile::parse(data)?,
+        ole: open_compound(data)?,
         budget,
         errors: Vec::new(),
         items: ItemBudget::default(),
@@ -171,11 +186,12 @@ pub fn parse_automatic(data: Vec<u8>) -> ForensicResult<AutomaticDestinations> {
         }
     }
 
-    Ok(AutomaticDestinations {
+    let list = AutomaticDestinations {
         entries,
         dest_list_complete: streams.dest_list_complete,
         errors: streams.errors,
-    })
+    };
+    Ok((list, streams.ole))
 }
 
 /// The number a stream name stands for: lowercase hexadecimal with no leading zero.
