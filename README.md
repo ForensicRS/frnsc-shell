@@ -33,6 +33,12 @@ narrow that; an empty list selects nothing. Fields are declared in `LNK_FIELDS`;
 the LNK parser. A file given to `with_files` under another name is read as the kind its content
 starts as. Fields are declared in `JUMPLIST_FIELDS`.
 
+Besides the link's own, `lnk.anomalies` holds `missing_link` (a `DestList` entry with no stream),
+`unreadable_link` (its stream could not be read), `repeated_entry` (a number `DestList` already
+listed) and `orphan_link` (a link that a `DestList` read in full does not list).
+`jumplist.category_type` is `custom` for a category the application named and `tasks` for its
+built-in list.
+
 ## Testing
 
 Fixtures are built by test code; the repository holds no evidence.

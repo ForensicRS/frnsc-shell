@@ -6,7 +6,7 @@ use std::sync::Arc;
 use common::*;
 use forensic_rs::prelude::*;
 use forensic_rs::utils::testing::{InMemoryVirtualFileSystem, assert_records_conform, collect_run};
-use frnsc_shell::{JumpListParserFactory, MAX_JUMPLIST_SIZE};
+use frnsc_shell::{JumpListParserFactory, MAX_JUMPLIST_SIZE, parse_link};
 
 const TIME: u64 = 133_000_000_000_000_000;
 const AUTO: &str = "x/5f7b5f1e01b83767.automaticDestinations-ms";
@@ -250,15 +250,132 @@ fn a_damaged_link_is_its_record_and_an_err() {
     let errors = errs(&items);
     let about =
         |file: &str, what: &str| errors.iter().any(|e| e.contains(file) && e.contains(what));
-    assert!(about("a/1.automatic", "stream '1'"), "{errors:?}");
     assert!(about("a/1.automatic", "terminal"), "{errors:?}");
     assert!(about("a/2.automatic", "stream '1'"), "{errors:?}");
     assert!(about("a/2.automatic", "stream '2'"), "{errors:?}");
-    assert!(about("a/3.custom", "entry 1"), "{errors:?}");
     assert!(about("a/3.custom", "a link with no end"), "{errors:?}");
     let records = oks(&items);
     assert_eq!(records.len(), 3, "{errors:?}");
-    assert_eq!(anomalies(records[1]), ["missing_link"]);
+    assert_eq!(anomalies(records[1]), ["unreadable_link"]);
+}
+
+#[test]
+fn a_single_link_error_keeps_its_kind_and_several_name_the_entry() {
+    let mut cut = link(r"C:\a.txt");
+    cut.truncate(cut.len() - 4);
+    let twice = LinkBuilder {
+        extra: vec![block(0xA000_0001, &[]); 2],
+        ..Default::default()
+    }
+    .build();
+    let file = automatic(
+        &[dest(1, TIME), dest(2, TIME)],
+        &[("1", &cut), ("2", &twice)],
+    );
+    let mut items = run(vec![(AUTO, file)]).into_iter().filter_map(Result::err);
+    let expected = parse_link(&cut).unwrap().errors.remove(0);
+    assert_eq!(items.next(), Some(expected.with_path(FPathBuf::from(AUTO))));
+    let several = items.next().unwrap().to_string();
+    assert!(several.contains("stream '2': "), "{several}");
+    assert!(items.next().is_none());
+
+    let file = custom(&[tasks_category(&[twice])]);
+    let several = errs(&run(vec![(CUSTOM, file)]));
+    assert!(several[0].contains("entry 1: "), "{several:?}");
+}
+
+#[test]
+fn links_over_the_budget_are_not_missing() {
+    let dense = LinkBuilder {
+        id_list: Some(vec![vec![3, 0, 0]; 255]),
+        ..Default::default()
+    }
+    .build();
+    let names: Vec<String> = (1..=1_000u32).map(|n| format!("{n:x}")).collect();
+    let streams: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &dense[..])).collect();
+    let dests: Vec<Dest> = (1..=1_000).map(|n| dest(n, TIME)).collect();
+    let items = run(vec![(AUTO, automatic(&dests, &streams))]);
+    assert!(
+        errs(&items)
+            .iter()
+            .any(|e| e.contains("MAX_JUMPLIST_ITEMS")),
+        "{:?}",
+        errs(&items).first()
+    );
+    let records = oks(&items);
+    assert_eq!(records.len(), 1_000);
+    assert!(records[999].field("lnk.idlist_path").is_none());
+    for r in records {
+        for lost in ["missing_link", "unreadable_link", "orphan_link"] {
+            assert!(!anomalies(r).iter().any(|a| a == lost), "{lost}");
+        }
+    }
+}
+
+#[test]
+fn a_repeated_entry_number_is_not_a_missing_link() {
+    let file = automatic(
+        &[dest(1, TIME), dest(1, TIME)],
+        &[("1", &link(r"C:\a.txt"))],
+    );
+    let items = run(vec![(AUTO, file)]);
+    let records = oks(&items);
+    assert!(anomalies(records[0]).is_empty());
+    assert_eq!(anomalies(records[1]), ["repeated_entry"]);
+    assert!(errs(&items)[0].contains("repeated"));
+}
+
+#[test]
+fn no_orphans_without_a_whole_destlist() {
+    let a = link(r"C:\a.txt");
+    let unsupported = destlist(2, &[dest(1, TIME)]);
+    let mut cut = destlist(4, &[dest(1, TIME), dest(2, TIME)]);
+    cut.truncate(cut.len() - 20);
+    let streams = |list: &[u8]| cfb(&[("DestList", list), ("1", &a), ("2", &a)]);
+    for (file, said) in [
+        (streams(&unsupported), "version 2"),
+        (streams(&cut), "cut short"),
+        (cfb(&[("1", &a), ("2", &a)]), "no DestList"),
+    ] {
+        let items = run(vec![(AUTO, file)]);
+        assert!(errs(&items).iter().any(|e| e.contains(said)), "{items:?}");
+        assert_eq!(oks(&items).len(), 2, "{said}");
+        for r in oks(&items) {
+            assert!(anomalies(r).is_empty(), "{said}: {:?}", anomalies(r));
+        }
+    }
+}
+
+#[test]
+fn categories() {
+    let a = link(r"C:\a.txt");
+    let file = custom(&[
+        named_category("tasks", std::slice::from_ref(&a)),
+        known_category(1),
+        known_category(9),
+        tasks_category(&[a]),
+    ]);
+    let items = run(vec![(CUSTOM, file)]);
+    let errors = errs(&items);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("unknown identifier"), "{errors:?}");
+    assert!(errors[0].contains('9') && errors[0].contains(CUSTOM));
+    let of: Vec<_> = oks(&items)
+        .iter()
+        .map(|r| {
+            (
+                text(r, "jumplist.category"),
+                text(r, "jumplist.category_type"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        of,
+        [
+            (Some("tasks"), Some("custom")),
+            (Some("tasks"), Some("tasks"))
+        ]
+    );
 }
 
 #[test]

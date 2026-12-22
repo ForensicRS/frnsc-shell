@@ -13,7 +13,7 @@ pub use idlist::{IdList, MAX_ID_LIST_ITEMS, parse_id_list, push_segment};
 pub use item::{ArchiveEntry, FileEntry, NetworkLocation, ShellItem, parse_shell_item};
 pub use jumplist::{
     AutomaticDestinations, AutomaticEntry, Category, CustomDestinations, CustomEntry, DestEntry,
-    DestList, MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_ITEMS, MAX_JUMPLIST_SIZE, parse_automatic,
+    DestList, MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_ITEMS, MAX_JUMPLIST_SIZE, NoLink, parse_automatic,
     parse_custom, parse_destlist,
 };
 pub use lnk::{

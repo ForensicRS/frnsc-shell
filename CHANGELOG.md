@@ -27,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`LnkAnomaly`) and `has_trailing_data`.
 - Automatic destinations Jump Lists: `parse_destlist` (`DestList` versions 1, 3 and 4) and
   `parse_automatic` (at most `MAX_JUMPLIST_SIZE` = 64 MiB and `MAX_JUMPLIST_ENTRIES` = 100,000
-  entries), which pairs each entry with its link and keeps links that have no entry. Unreadable,
+  entries), which pairs each entry with its link (or says why there is none, `NoLink`), keeps links that have
+  no entry and says whether `DestList` was read in full. Unreadable,
   oddly named or repeated streams and entry numbers, and streams that share sectors, are reported.
   A compound file with more than 2 storages is refused.
 - Custom destinations Jump Lists: `parse_custom` (`CustomDestinations`: categories and their
@@ -43,7 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the locations of `WindowsUserRecentFiles` and `WindowsStartupFolders` are labelled with them.
 - `windows.jumplists` parser (`JumpListParserFactory`, fields `JUMPLIST_FIELDS`): one record per
   Jump List entry, with `@timestamp` from the `DestList` last access. An entry with no usable
-  link target takes the `DestList` path; `lnk.anomalies` gains `missing_link` and `orphan_link`;
+  link target takes the `DestList` path; `lnk.anomalies` gains `missing_link`, `unreadable_link`,
+  `repeated_entry` and, when `DestList` was read in full, `orphan_link`; custom entries have
+  `jumplist.category` and `jumplist.category_type`; categories of unknown kind are an error;
   carved links have `jumplist.found_by = "signature"`. Files at the locations of
   `WindowsUserAutomaticDestinationsJumpLists` and `WindowsUserCustomDestinationsJumpLists` are
   labelled with them.

@@ -6,8 +6,10 @@ use forensic_rs::dictionary;
 use forensic_rs::prelude::*;
 
 use super::find::{Found, Selection, find};
-use super::record::{artifact_fields, link_fields, set_anomalies, set_target, set_text};
-use crate::jumplist::{Category, DestEntry, MAX_JUMPLIST_SIZE, parse_automatic, parse_custom};
+use super::record::{artifact_fields, damage, link_fields, set_anomalies, set_target, set_text};
+use crate::jumplist::{
+    AutomaticEntry, Category, DestEntry, MAX_JUMPLIST_SIZE, NoLink, parse_automatic, parse_custom,
+};
 use crate::lnk::{LnkAnomaly, PathSource, ShellLink};
 
 /// The ForensicArtifacts definitions of the two kinds of Jump List.
@@ -38,6 +40,8 @@ pub const FIELDS: &[FieldSpec] = &[
     FieldSpec::optional("jumplist.hostname", FieldType::Text),
     FieldSpec::optional("jumplist.path", FieldType::Text),
     FieldSpec::optional("jumplist.category", FieldType::Text),
+    // `custom`, a category the application named, or `tasks`, its built-in list.
+    FieldSpec::optional("jumplist.category_type", FieldType::Text),
     // `signature` for a link carved from a custom list, whose place in it is not known.
     FieldSpec::optional("jumplist.found_by", FieldType::Text),
     FieldSpec::optional(dictionary::ARTIFACT_DEFINITION, FieldType::Text),
@@ -63,7 +67,7 @@ pub const FIELDS: &[FieldSpec] = &[
     FieldSpec::optional("lnk.volume_label", FieldType::Text),
     FieldSpec::optional("lnk.machine_id", FieldType::Text),
     FieldSpec::optional("lnk.mac_address", FieldType::Text),
-    // The link's, and `missing_link` or `orphan_link`.
+    // The link's, and `missing_link`, `unreadable_link`, `repeated_entry` or `orphan_link`.
     FieldSpec::optional("lnk.anomalies", FieldType::Array),
 ];
 
@@ -156,8 +160,8 @@ impl ArtifactParserFactory for JumpListParserFactory {
                         let source = source.get_or_insert_with(|| {
                             store.register_source(SourceKey::Path(found.path.to_string()))
                         });
-                        let recovery = match entry.from {
-                            From::Custom { carved: true, .. } => Recovery::Carved,
+                        let recovery = match entry.origin {
+                            Origin::Custom { carved: true, .. } => Recovery::Carved,
                             _ => Recovery::Allocated,
                         };
                         let provenance = source.mint(acquisition, recovery);
@@ -167,7 +171,9 @@ impl ArtifactParserFactory for JumpListParserFactory {
                             provenance,
                         );
                         fill(&mut record, &found, &entry);
-                        (Some(Ok(record)), damage(entry, &found))
+                        let errors = entry.link.map(|link| link.errors).unwrap_or_default();
+                        let error = damage("JumpList", errors, &found, Some(&entry.name));
+                        (Some(Ok(record)), error)
                     }
                     Err(e) => (None, Some(e.with_path(found.path.clone()))),
                 };
@@ -189,12 +195,16 @@ struct Entry {
     /// How the entry's errors name it.
     name: String,
     link: Option<ShellLink>,
-    from: From,
+    origin: Origin,
 }
 
 /// What only one kind of list says of an entry.
-enum From {
-    Automatic(Option<DestEntry>),
+enum Origin {
+    Automatic {
+        dest: Option<DestEntry>,
+        /// The anomaly of an entry and a link that are not paired.
+        unpaired: Option<&'static str>,
+    },
     Custom {
         category: Option<Category>,
         carved: bool,
@@ -214,14 +224,19 @@ fn read(fs: &dyn FileSystem, found: &Found) -> ForensicResult<JumpList> {
     };
     if automatic {
         let list = parse_automatic(data)?;
-        let entries = list.entries.into_iter().map(|entry| {
+        let complete = list.dest_list_complete;
+        let entries = list.entries.into_iter().map(move |entry| {
             entry.map(|entry| Entry {
                 name: entry
                     .stream
+                    .as_ref()
                     .map(|stream| format!("stream '{stream}'"))
                     .unwrap_or_default(),
+                origin: Origin::Automatic {
+                    unpaired: unpaired(&entry, complete),
+                    dest: entry.dest,
+                },
                 link: entry.link,
-                from: From::Automatic(entry.dest),
             })
         });
         Ok(JumpList {
@@ -234,17 +249,45 @@ fn read(fs: &dyn FileSystem, found: &Found) -> ForensicResult<JumpList> {
             Ok(Entry {
                 name: format!("entry {}", index + 1),
                 link: Some(entry.link),
-                from: From::Custom {
+                origin: Origin::Custom {
                     category: entry.category,
                     carved: entry.carved,
                 },
             })
         });
+        let mut errors = list.errors;
+        errors.extend(unknown_categories(&list.categories));
         Ok(JumpList {
             entries: entries.collect(),
-            errors: list.errors,
+            errors,
         })
     }
+}
+
+/// The anomaly of a `DestList` entry without its link, or a link without its entry.
+fn unpaired(entry: &AutomaticEntry, dest_list_complete: bool) -> Option<&'static str> {
+    match entry.no_link {
+        Some(NoLink::NoStream) => Some("missing_link"),
+        Some(NoLink::Unreadable) => Some("unreadable_link"),
+        Some(NoLink::Repeated) => Some("repeated_entry"),
+        Some(NoLink::OverBudget) => None,
+        None => (entry.dest.is_none() && dest_list_complete).then_some("orphan_link"),
+    }
+}
+
+/// An error for the categories of a kind that is not known, which hold nothing to make a record
+/// of.
+fn unknown_categories(categories: &[Category]) -> Option<ForensicError> {
+    let mut unknown = categories.iter().filter_map(|category| match category {
+        Category::Unknown(identifier) => Some(*identifier),
+        _ => None,
+    });
+    let first = unknown.next()?;
+    let what = format!(
+        "{} category(ies) with an unknown identifier, the first {first}",
+        1 + unknown.count()
+    );
+    Some(ForensicError::invalid_format("JumpList", what))
 }
 
 /// Whether the name is that of an automatic list, and what comes before its extension, in
@@ -266,33 +309,34 @@ fn fill(record: &mut ForensicData, found: &Found, entry: &Entry) {
     if let Some(link) = &entry.link {
         link_fields(record, link);
     }
-    match &entry.from {
-        From::Automatic(dest) => {
+    match &entry.origin {
+        Origin::Automatic { dest, unpaired } => {
             record.set("jumplist.kind", "automatic");
-            let lost = match (dest, &entry.link) {
-                (None, _) => Some("orphan_link"),
-                (Some(_), None) => Some("missing_link"),
-                (Some(_), Some(_)) => None,
-            };
-            if let Some(lost) = lost {
+            if let Some(unpaired) = *unpaired {
                 let own = entry.link.as_ref().map(ShellLink::anomalies);
                 let own = own.unwrap_or_default();
-                let names = own.iter().map(LnkAnomaly::as_str).chain([lost]);
+                let names = own.iter().map(LnkAnomaly::as_str).chain([unpaired]);
                 set_anomalies(record, names);
             }
             if let Some(dest) = dest {
                 dest_fields(record, dest, entry.link.as_ref());
             }
         }
-        From::Custom { category, carved } => {
+        Origin::Custom { category, carved } => {
             record.set("jumplist.kind", "custom");
-            let category = category.as_ref().and_then(|category| match category {
-                Category::Custom(name) => Some(name.clone()),
-                Category::Tasks => Some("tasks".to_string()),
+            // An application may name its own category `tasks`, so the type is told apart.
+            match category {
+                Some(Category::Custom(name)) => {
+                    record.set("jumplist.category_type", "custom");
+                    set_text(record, "jumplist.category", Some(name.clone()));
+                }
+                Some(Category::Tasks) => {
+                    record.set("jumplist.category_type", "tasks");
+                    record.set("jumplist.category", "tasks");
+                }
                 // The system's own lists hold no links.
-                Category::Frequent | Category::Recent | Category::Unknown(_) => None,
-            });
-            set_text(record, "jumplist.category", category);
+                Some(Category::Frequent | Category::Recent | Category::Unknown(_)) | None => {}
+            }
             if *carved {
                 record.set("jumplist.found_by", "signature");
             }
@@ -315,15 +359,4 @@ fn dest_fields(record: &mut ForensicData, dest: &DestEntry, link: Option<&ShellL
         record.set(dictionary::TIMESTAMP, time);
         record.set(dictionary::EVENT_ACTION, "file-opened");
     }
-}
-
-/// Everything the reader could not read of the entry's link, as one error.
-fn damage(entry: Entry, found: &Found) -> Option<ForensicError> {
-    let errors = entry.link?.errors;
-    if errors.is_empty() {
-        return None;
-    }
-    let all: Vec<String> = errors.iter().map(ToString::to_string).collect();
-    let what = format!("{}: {}", entry.name, all.join("; "));
-    Some(ForensicError::invalid_format("JumpList", what).with_path(found.path.clone()))
 }

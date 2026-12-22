@@ -20,11 +20,25 @@ const DEST_LIST: &str = "DestList";
 pub struct AutomaticEntry {
     /// `None` for a stream that no readable `DestList` entry names.
     pub dest: Option<DestEntry>,
-    /// `None` when there is no stream, it could not be read as a link, or
-    /// [MAX_JUMPLIST_ITEMS](super::MAX_JUMPLIST_ITEMS) was spent.
+    /// `None` for the reason `no_link` gives.
     pub link: Option<ShellLink>,
+    /// Why there is no link; `None` when there is one.
+    pub no_link: Option<NoLink>,
     /// The name of the entry's stream, when there is one.
     pub stream: Option<String>,
+}
+
+/// Why a `DestList` entry has no link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoLink {
+    /// The file has no stream for the entry.
+    NoStream,
+    /// The stream could not be read as a link; [AutomaticDestinations::errors] says why.
+    Unreadable,
+    /// Not kept: [MAX_JUMPLIST_ITEMS](super::MAX_JUMPLIST_ITEMS) was spent.
+    OverBudget,
+    /// An earlier entry has the same number, and the stream with it.
+    Repeated,
 }
 
 /// A decoded `*.automaticDestinations-ms` file.
@@ -33,6 +47,8 @@ pub struct AutomaticDestinations {
     /// The `DestList` entries in their order, then the streams it does not name. An `Err` is a
     /// stream without a `DestList` entry that could not be read as a link.
     pub entries: Vec<ForensicResult<AutomaticEntry>>,
+    /// Whether `DestList` was read in full. If not, an entry without one may be one it lists.
+    pub dest_list_complete: bool,
     /// What else could not be read: empty for a sound file.
     pub errors: Vec<ForensicError>,
 }
@@ -57,6 +73,7 @@ pub fn parse_automatic(data: Vec<u8>) -> ForensicResult<AutomaticDestinations> {
         errors: Vec::new(),
         items: ItemBudget::default(),
         full: false,
+        dest_list_complete: false,
     };
 
     let mut has_dest_list = false;
@@ -99,26 +116,26 @@ pub fn parse_automatic(data: Vec<u8>) -> ForensicResult<AutomaticDestinations> {
     let mut taken = HashSet::new();
     for dest in dest_list.into_iter().flat_map(|list| list.entries) {
         let number = dest.entry_number;
-        let (stream, link) = if !taken.insert(number) {
+        let (stream, link, no_link) = if !taken.insert(number) {
             let what = format!("DestList entry number {number} is repeated");
             streams.errors.push(invalid(what));
-            (None, None)
+            (None, None, Some(NoLink::Repeated))
         } else if let Some(name) = numbered.remove(&number) {
-            let link = match streams.link(&name) {
-                Some(Ok(link)) => Some(link),
+            match streams.link(&name) {
+                Some(Ok(link)) => (Some(name), Some(link), None),
                 Some(Err(error)) => {
                     streams.errors.push(error);
-                    None
+                    (Some(name), None, Some(NoLink::Unreadable))
                 }
-                None => None,
-            };
-            (Some(name), link)
+                None => (Some(name), None, Some(NoLink::OverBudget)),
+            }
         } else {
-            (None, None)
+            (None, None, Some(NoLink::NoStream))
         };
         entries.push(Ok(AutomaticEntry {
             dest: Some(dest),
             link,
+            no_link,
             stream,
         }));
     }
@@ -126,6 +143,7 @@ pub fn parse_automatic(data: Vec<u8>) -> ForensicResult<AutomaticDestinations> {
     let orphan = |name: String, link| AutomaticEntry {
         dest: None,
         link: Some(link),
+        no_link: None,
         stream: Some(name),
     };
     for name in numbered.into_values() {
@@ -155,6 +173,7 @@ pub fn parse_automatic(data: Vec<u8>) -> ForensicResult<AutomaticDestinations> {
 
     Ok(AutomaticDestinations {
         entries,
+        dest_list_complete: streams.dest_list_complete,
         errors: streams.errors,
     })
 }
@@ -174,6 +193,8 @@ struct Streams {
     items: ItemBudget,
     /// The item budget is spent: no more links are read.
     full: bool,
+    /// `DestList` was there and read in full.
+    dest_list_complete: bool,
 }
 
 impl Streams {
@@ -244,6 +265,7 @@ impl Streams {
         let mut list = parse_destlist(&bytes)
             .map_err(|error| self.errors.push(error))
             .ok()?;
+        self.dest_list_complete = list.error.is_none();
         self.errors.extend(list.error.take());
         Some(list)
     }

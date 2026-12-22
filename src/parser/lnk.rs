@@ -6,7 +6,7 @@ use forensic_rs::dictionary;
 use forensic_rs::prelude::*;
 
 use super::find::{Found, Selection, find};
-use super::record::{artifact_fields, link_fields, set_anomalies};
+use super::record::{artifact_fields, damage, link_fields, set_anomalies};
 use crate::lnk::{LnkAnomaly, MAX_LNK_SIZE, ShellLink, has_trailing_data, parse_link};
 
 /// The ForensicArtifacts definitions with shortcuts at known places.
@@ -126,7 +126,7 @@ impl ArtifactParserFactory for LnkParserFactory {
                         provenance,
                     );
                     fill(&mut record, fs.as_ref(), &found, &link, &data);
-                    (Some(Ok(record)), damage(link.errors, &found))
+                    (Some(Ok(record)), damage("LNK", link.errors, &found, None))
                 }
                 Err(e) => (None, Some(e.with_path(found.path))),
             };
@@ -170,16 +170,4 @@ fn fill(
             record.set("lnk.file.mtime", time);
         }
     }
-}
-
-/// Everything the reader could not read of one link, as one error.
-fn damage(mut errors: Vec<ForensicError>, found: &Found) -> Option<ForensicError> {
-    let error = match errors.len() {
-        0 | 1 => errors.pop()?,
-        _ => {
-            let all: Vec<String> = errors.iter().map(ToString::to_string).collect();
-            ForensicError::other("LNK", all.join("; "))
-        }
-    };
-    Some(error.with_path(found.path.clone()))
 }

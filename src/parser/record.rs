@@ -82,6 +82,29 @@ pub(super) fn set_target(data: &mut ForensicData, path: String, source: PathSour
     data.set("lnk.path_source", source.as_str());
 }
 
+/// Everything the reader could not read of one link, as one error: a single one as it is, so
+/// that its kind is kept, and several joined, after `name` when the file has several links.
+pub(super) fn damage(
+    artifact: &'static str,
+    mut errors: Vec<ForensicError>,
+    found: &Found,
+    name: Option<&str>,
+) -> Option<ForensicError> {
+    let error = match errors.len() {
+        0 | 1 => errors.pop()?,
+        _ => {
+            let all: Vec<String> = errors.iter().map(ToString::to_string).collect();
+            let all = all.join("; ");
+            let what = match name {
+                Some(name) => format!("{name}: {all}"),
+                None => all,
+            };
+            ForensicError::other(artifact, what)
+        }
+    };
+    Some(error.with_path(found.path.clone()))
+}
+
 /// `lnk.anomalies`, absent when there are none.
 pub(super) fn set_anomalies(
     data: &mut ForensicData,
