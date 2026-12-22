@@ -40,10 +40,24 @@ pub struct LinkInfo {
     pub device_name: Option<String>,
 }
 
+/// Which halves of the paths had no Unicode copy, so that any non-ASCII byte in them is in a
+/// code page the link does not name.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct SingleByte {
+    pub(super) base: bool,
+    pub(super) net: bool,
+    pub(super) suffix: bool,
+}
+
 /// Reads `data`, the whole structure (or what is left of a cut one), which starts `at` bytes
 /// into the link. What cannot be read is left out and pushed to `errors`.
-pub(super) fn parse(data: &[u8], at: usize, errors: &mut Vec<ForensicError>) -> LinkInfo {
+pub(super) fn parse(
+    data: &[u8],
+    at: usize,
+    errors: &mut Vec<ForensicError>,
+) -> (LinkInfo, SingleByte) {
     let mut info = LinkInfo::default();
+    let mut single_byte = SingleByte::default();
     let mut reader = Reader {
         data,
         at,
@@ -65,17 +79,17 @@ pub(super) fn parse(data: &[u8], at: usize, errors: &mut Vec<ForensicError>) -> 
         }
         let wide = if unicode { reader.u32(28) } else { None };
         let narrow = reader.u32(16);
-        info.local_base_path = reader.string(narrow, wide);
+        (info.local_base_path, single_byte.base) = reader.name(narrow, wide);
     }
     if flags & NETWORK_LINK_AND_PATH_SUFFIX != 0
         && let Some(offset) = reader.u32(20)
     {
-        network_link(&mut reader, offset, &mut info);
+        network_link(&mut reader, offset, &mut info, &mut single_byte);
     }
     let wide = if unicode { reader.u32(32) } else { None };
     let narrow = reader.u32(24);
-    info.common_path_suffix = reader.string(narrow, wide);
-    info
+    (info.common_path_suffix, single_byte.suffix) = reader.name(narrow, wide);
+    (info, single_byte)
 }
 
 /// `VolumeID` (2.3.1).
@@ -103,7 +117,12 @@ fn volume_id(info: &mut Reader<'_, '_>, offset: u32, out: &mut LinkInfo) {
 }
 
 /// `CommonNetworkRelativeLink` (2.3.2).
-fn network_link(info: &mut Reader<'_, '_>, offset: u32, out: &mut LinkInfo) {
+fn network_link(
+    info: &mut Reader<'_, '_>,
+    offset: u32,
+    out: &mut LinkInfo,
+    single_byte: &mut SingleByte,
+) {
     let Some(mut network) = info.nested(offset) else {
         return;
     };
@@ -119,7 +138,7 @@ fn network_link(info: &mut Reader<'_, '_>, offset: u32, out: &mut LinkInfo) {
         NETWORK_HEADER_SIZE
     };
     let wide = if unicode { network.u32(20) } else { None };
-    out.net_name = network.string(net, wide);
+    (out.net_name, single_byte.net) = network.name(net, wide);
     if flags & VALID_DEVICE != 0 {
         let device = network.u32(12);
         let wide = if unicode { network.u32(24) } else { None };
@@ -189,11 +208,17 @@ impl<'d> Reader<'d, '_> {
     /// `None` means a field that is not there or was already reported; a zero `wide` means no
     /// Unicode copy, while a zero `narrow` is an error: its field is mandatory where read.
     fn string(&mut self, narrow: Option<u32>, wide: Option<u32>) -> Option<String> {
+        self.name(narrow, wide).0
+    }
+
+    /// [Self::string], and whether it is the single-byte one.
+    fn name(&mut self, narrow: Option<u32>, wide: Option<u32>) -> (Option<String>, bool) {
         let narrow = narrow.and_then(|offset| self.narrow(offset));
         let wide = wide
             .filter(|&offset| offset != 0)
             .and_then(|offset| self.wide(offset));
-        wide.or(narrow)
+        let single_byte = wide.is_none();
+        (wide.or(narrow), single_byte)
     }
 
     fn narrow(&mut self, offset: u32) -> Option<String> {

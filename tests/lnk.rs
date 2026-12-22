@@ -821,3 +821,84 @@ fn names_of_sources_and_anomalies() {
         ]
     );
 }
+
+/// The anomalies of a link with this `LinkInfo` and a last file item named `long`.
+fn mismatch(info: LinkInfoBuilder, long: &str) -> Vec<LnkAnomaly> {
+    let data = LinkBuilder {
+        id_list: Some(vec![volume(r"C:\"), file_item("A1B2~1.DOC", long)]),
+        link_info: Some(info.build()),
+        ..Default::default()
+    }
+    .build();
+    let link = parse_link(&data).unwrap();
+    assert!(link.errors.is_empty(), "{:?}", link.errors);
+    link.anomalies()
+}
+
+fn local(path: &'static str) -> LinkInfoBuilder {
+    LinkInfoBuilder {
+        local_base_path: Some(path),
+        ..link_info()
+    }
+}
+
+#[test]
+fn a_code_page_name_is_not_compared() {
+    // "Отчёт.docx" in CP1251, each byte written as its Latin-1 character.
+    let cp1251 = "C:\\x\\\u{ce}\u{f2}\u{f7}\u{b8}\u{f2}.docx";
+    assert_eq!(mismatch(local(cp1251), "Отчёт.docx"), []);
+    // In CP932 the second byte of "表" is that of a backslash.
+    assert_eq!(mismatch(local("C:\\x\\\u{95}\\.txt"), "表.txt"), []);
+    // The name from the suffix, under an ASCII base.
+    let suffixed = LinkInfoBuilder {
+        suffix: "\u{ce}.docx",
+        ..local(r"C:\x")
+    };
+    assert_eq!(mismatch(suffixed, "О.docx"), []);
+    // An ASCII name is comparable whatever the folders above it are written in.
+    assert_eq!(
+        mismatch(local("C:\\\u{ce}\\x\\other.exe"), "a.docx"),
+        [LnkAnomaly::TargetMismatch]
+    );
+    let unicode = LinkInfoBuilder {
+        unicode: Some((r"C:\x\Другой.docx", "")),
+        ..local(r"C:\x\??????.docx")
+    };
+    assert_eq!(
+        mismatch(unicode, "Отчёт.docx"),
+        [LnkAnomaly::TargetMismatch]
+    );
+}
+
+#[test]
+fn a_cut_id_list_names_no_target() {
+    let data = LinkBuilder {
+        id_list: Some(vec![volume(r"C:\"), vec![200, 0, 0x31]]),
+        relative_path: Some(r".\rel.txt"),
+        ..Default::default()
+    }
+    .build();
+    let target = parse_link(&data).unwrap().target();
+    assert_eq!(
+        target,
+        Some((r".\rel.txt".to_string(), PathSource::RelativePath))
+    );
+}
+
+#[test]
+fn a_repeat_of_an_empty_block_is_reported() {
+    for signature in [ENVIRONMENT, ICON_ENVIRONMENT, DARWIN] {
+        let empty = string_block(signature, "", "");
+        let link = with_extra(vec![empty, string_block(signature, "a", "b")]);
+        assert_eq!(link.errors.len(), 1, "{signature:#x}: {:?}", link.errors);
+        assert_eq!(link.extra.other, [(signature, 0x314)]);
+        let extra = link.extra;
+        assert!(extra.environment.is_none() && extra.icon_environment.is_none());
+        assert!(extra.darwin.is_none());
+    }
+    // A block too small to decode is not the first one.
+    let short = block(DARWIN, &[0; 8]);
+    let link = with_extra(vec![short, string_block(DARWIN, "a", "b")]);
+    assert_eq!(link.errors.len(), 1, "{:?}", link.errors);
+    assert_eq!(link.extra.darwin.as_deref(), Some("b"));
+}

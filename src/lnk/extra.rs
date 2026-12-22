@@ -40,7 +40,8 @@ pub struct ExtraData {
     pub darwin: Option<String>,
     /// The GUID of the known folder the target is under.
     pub known_folder: Option<String>,
-    /// The blocks not decoded: signature and size.
+    /// The blocks of a type that is not decoded, and the repeats of one that is: signature and
+    /// size.
     pub other: Vec<(u32, u32)>,
 }
 
@@ -83,6 +84,8 @@ pub(super) fn parse(
     errors: &mut Vec<ForensicError>,
 ) -> ForensicResult<()> {
     let mut blocks = 0;
+    // The decoded types already read, whatever their strings held.
+    let mut seen = Vec::new();
     loop {
         let rest = data.get(*at..).unwrap_or_default();
         let Some(&size) = rest.first_chunk::<4>() else {
@@ -108,14 +111,20 @@ pub(super) fn parse(
             let what = format!("extra data block of {size} bytes with {} left", rest.len());
             return Err(corrupted(*at, what));
         };
-        read_block(block, *at, out, errors);
+        read_block(block, *at, out, &mut seen, errors);
         *at += block.len();
     }
 }
 
 /// Reads one whole block, at least its size and signature, which starts `at` bytes into the
 /// link.
-fn read_block(block: &[u8], at: usize, out: &mut ExtraData, errors: &mut Vec<ForensicError>) {
+fn read_block(
+    block: &[u8],
+    at: usize,
+    out: &mut ExtraData,
+    seen: &mut Vec<u32>,
+    errors: &mut Vec<ForensicError>,
+) {
     let signature = block
         .get(4..8)
         .and_then(|bytes| bytes.first_chunk::<4>())
@@ -146,30 +155,25 @@ fn read_block(block: &[u8], at: usize, out: &mut ExtraData, errors: &mut Vec<For
     if fixed && size > expected {
         report(format!("{size} bytes, {expected} expected"));
     }
-    let slot = match signature {
-        ENVIRONMENT => &mut out.environment,
-        ICON_ENVIRONMENT => &mut out.icon_environment,
-        DARWIN => &mut out.darwin,
-        KNOWN_FOLDER => &mut out.known_folder,
-        TRACKER if out.tracker.is_none() => {
-            out.tracker = tracker(block, &mut report);
-            return;
-        }
-        TRACKER => {
-            report("repeated, the first one is kept".into());
-            return out.other.push((signature, size as u32));
-        }
-        _ => return out.other.push((signature, size as u32)),
-    };
-    if slot.is_some() {
+    let decoded = matches!(
+        signature,
+        ENVIRONMENT | ICON_ENVIRONMENT | DARWIN | KNOWN_FOLDER | TRACKER
+    );
+    if !decoded {
+        return out.other.push((signature, size as u32));
+    }
+    if seen.contains(&signature) {
         report("repeated, the first one is kept".into());
         return out.other.push((signature, size as u32));
     }
-    *slot = if signature == KNOWN_FOLDER {
-        guid_at(block, 8).ok()
-    } else {
-        strings(block, &mut report)
-    };
+    seen.push(signature);
+    match signature {
+        ENVIRONMENT => out.environment = strings(block, &mut report),
+        ICON_ENVIRONMENT => out.icon_environment = strings(block, &mut report),
+        DARWIN => out.darwin = strings(block, &mut report),
+        KNOWN_FOLDER => out.known_folder = guid_at(block, 8).ok(),
+        _ => out.tracker = tracker(block, &mut report),
+    }
 }
 
 /// The Unicode string of a two-string block, else the single-byte one.

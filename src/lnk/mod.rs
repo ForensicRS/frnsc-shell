@@ -38,6 +38,7 @@ pub struct ShellLink {
     pub size: usize,
     /// Whether the terminal block was reached, so that `size` is where the link ends.
     terminated: bool,
+    single_byte: linkinfo::SingleByte,
     /// What could not be read: empty for a sound link.
     pub errors: Vec<ForensicError>,
 }
@@ -63,6 +64,7 @@ pub fn parse_link(data: &[u8]) -> ForensicResult<ShellLink> {
         size: header::HEADER_SIZE,
         errors: Vec::new(),
         terminated: false,
+        single_byte: Default::default(),
     };
     // Where a structure is cut, the ones after it cannot be found.
     if let Err(error) = read_structures(data, &mut link) {
@@ -87,7 +89,9 @@ fn read_structures(data: &[u8], link: &mut ShellLink) -> ForensicResult<()> {
             return Err(corrupted(link.size, format!("LinkInfo size {size}")));
         }
         let info = rest.get(..size).unwrap_or(rest);
-        link.link_info = Some(linkinfo::parse(info, link.size, &mut link.errors));
+        let (parsed, single_byte) = linkinfo::parse(info, link.size, &mut link.errors);
+        link.link_info = Some(parsed);
+        link.single_byte = single_byte;
         if info.len() < size {
             return Err(cut(link.size, "LinkInfo", size, info.len()));
         }

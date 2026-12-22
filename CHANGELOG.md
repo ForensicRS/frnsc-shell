@@ -15,8 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not hide the others) and `push_segment` for path joining.
 - Shell links: `parse_link` reads the header, ID list, LinkInfo and strings of a `.lnk`
   (`ShellLink`, at most `MAX_LNK_SIZE` = 16 MiB) and `is_link_header` recognises one. A damaged
-  structure keeps what was read and is listed in `ShellLink::errors`. Offsets into a structure's own header, undersized declared sizes, `LinkInfo` strings
-  over 32767 characters and bytes after the ID list terminator are reported too.
+  structure keeps what was read and is listed in `ShellLink::errors`. Offsets into a structure's
+  own header, undersized declared sizes, `LinkInfo` strings over 32767 characters and bytes after
+  the ID list terminator are reported too.
 - Shell link extra data (`ExtraData`, at most `MAX_EXTRA_BLOCKS` = 256 blocks): tracker
   (`Tracker::mac_address` for version 1 GUIDs), environment, icon environment, Darwin and known
   folder blocks; others are kept as signature and size. `ShellLink::size` now covers the extra
