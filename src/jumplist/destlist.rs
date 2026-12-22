@@ -12,8 +12,6 @@ const PATH_SIZE_AT_V1: usize = 112;
 const PATH_SIZE_AT_V3: usize = 128;
 /// The bytes after the path of a version 3 or 4 entry.
 const TAIL_V3: usize = 4;
-/// The longest path kept, in UTF-16 units.
-const MAX_PATH_UNITS: usize = 32_767;
 
 /// One item of a Jump List.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,7 +39,7 @@ pub struct DestEntry {
 pub struct DestList {
     pub version: u32,
     pub entries: Vec<DestEntry>,
-    /// The first thing that could not be read as stored; `entries` holds what was read.
+    /// Where the walk stopped short of what is stored or declared; `entries` holds what was read.
     pub error: Option<ForensicError>,
 }
 
@@ -65,33 +63,34 @@ pub fn parse_destlist(data: &[u8]) -> ForensicResult<DestList> {
     // The declared count bounds the walk; nothing is allocated from it.
     for index in 0..declared.min(MAX_JUMPLIST_ENTRIES) {
         let at = data.len() - rest.len();
-        let mut problem = |what: &str| {
-            let what = format!("DestList entry {index} of {declared} at offset {at}: {what}");
-            list.error.get_or_insert_with(|| invalid(what));
+        let broken = |what: &str| {
+            invalid(format!(
+                "DestList entry {index} of {declared} at offset {at}: {what}"
+            ))
         };
-        let Some((entry, used)) = read_entry(rest, version, &mut problem)? else {
-            problem("cut short");
+        let Some((entry, used)) = read_entry(rest, version)? else {
+            list.error = Some(broken("cut short"));
             return Ok(list);
         };
         list.entries.push(entry);
-        rest = rest.get(used..).unwrap_or_default();
+        let Some(next) = rest.get(used..) else {
+            list.error = Some(broken("cut after its path"));
+            return Ok(list);
+        };
+        rest = next;
     }
     if declared > MAX_JUMPLIST_ENTRIES {
-        list.error.get_or_insert_with(too_many_entries);
+        list.error = Some(too_many_entries());
     } else if !rest.is_empty() {
         let what = format!("DestList: {} bytes after the last entry", rest.len());
-        list.error.get_or_insert_with(|| invalid(what));
+        list.error = Some(invalid(what));
     }
     Ok(list)
 }
 
-/// The entry at the start of `data` and the bytes it takes; `None` when `data` ends before
-/// its path does.
-fn read_entry(
-    data: &[u8],
-    version: u32,
-    problem: &mut impl FnMut(&str),
-) -> ForensicResult<Option<(DestEntry, usize)>> {
+/// The entry at the start of `data` and the bytes it takes, which are more than `data` has
+/// when it is cut after its path; `None` when `data` ends before the path does.
+fn read_entry(data: &[u8], version: u32) -> ForensicResult<Option<(DestEntry, usize)>> {
     let (path_size_at, tail) = if version == 1 {
         (PATH_SIZE_AT_V1, 0)
     } else {
@@ -120,20 +119,9 @@ fn read_entry(
     let Some(path) = rest.get(..units * 2) else {
         return Ok(None);
     };
-    if units > MAX_PATH_UNITS {
-        problem("path cut to 32767 characters");
-    }
     let (path, _) = path.as_chunks::<2>();
-    let path: Vec<u16> = path
-        .iter()
-        .take(MAX_PATH_UNITS)
-        .map(|&unit| u16::from_le_bytes(unit))
-        .collect();
-    let mut used = path_at + units * 2 + tail;
-    if used > data.len() {
-        problem("cut after its path");
-        used = data.len();
-    }
+    let path: Vec<u16> = path.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
+    let used = path_at + units * 2 + tail;
     let host_end = host.iter().position(|&b| b == 0).unwrap_or(host.len());
     let entry = DestEntry {
         entry_number,

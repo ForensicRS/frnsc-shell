@@ -232,22 +232,23 @@ fn truncation_at_every_length() {
 }
 
 #[test]
-fn an_overlong_path_is_capped_and_reported() {
+fn a_very_long_path_does_not_hide_a_later_truncation() {
     let path: &'static str = Box::leak("p".repeat(40_000).into_boxed_str());
-    let data = destlist(
-        4,
-        &[
-            Dest {
-                path,
-                ..Default::default()
-            },
-            numbered(2),
-        ],
-    );
+    let long = Dest {
+        path,
+        ..Default::default()
+    };
+    let mut data = destlist(4, &[long, numbered(2), numbered(3)]);
+    data[4..8].copy_from_slice(&50u32.to_le_bytes());
+    data.truncate(data.len() - 10);
     let list = parse_destlist(&data).unwrap();
     assert_eq!(list.entries.len(), 2);
-    assert_eq!(list.entries[0].path.len(), 32_767);
-    assert!(list.error.is_some());
+    assert_eq!(list.entries[0].path, path);
+    let error = list.error.unwrap().to_string();
+    assert!(
+        error.contains("entry 2 of 50") && error.contains("cut short"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -396,7 +397,7 @@ fn a_directory_of_storages_is_refused_before_it_is_walked() {
         file[at + 66] = 1;
     }
     let error = parse_automatic(file).unwrap_err().to_string();
-    assert!(error.contains("exceeds limit 16"), "{error}");
+    assert!(error.contains("exceeds limit 2"), "{error}");
 }
 
 #[test]
@@ -429,4 +430,92 @@ fn flipped_bytes_do_not_panic() {
             let _ = parse_automatic(file);
         }
     }
+}
+
+/// Makes storages of the named entries.
+fn make_storages(file: &mut [u8], names: &[&str]) {
+    for name in names {
+        let at = dir_entry(file, name);
+        file[at + 66] = 1;
+    }
+}
+
+#[test]
+fn two_storages_are_opened_and_three_are_not() {
+    let streams: [(&str, &[u8]); 3] = [("x", &[]), ("y", &[]), ("z", &[])];
+    let mut file = cfb(&streams);
+    make_storages(&mut file, &["x", "y"]);
+    assert!(parse_automatic(file.clone()).is_ok());
+    make_storages(&mut file, &["z"]);
+    let error = parse_automatic(file).unwrap_err().to_string();
+    assert!(error.contains("exceeds limit 2"), "{error}");
+}
+
+#[test]
+fn storages_are_counted_where_only_the_difat_chain_leads() {
+    let names: Vec<String> = (1..=40u32).map(|n| format!("{n:x}")).collect();
+    let streams: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &[][..])).collect();
+    let mut file = cfb(&streams);
+    // The one FAT sector, sector 0, is listed in a DIFAT sector instead of in the header.
+    let difat = (file.len() / 512 - 1) as u32;
+    file[68..72].copy_from_slice(&difat.to_le_bytes());
+    file[72..76].copy_from_slice(&1u32.to_le_bytes());
+    file[76..80].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut sector = [0xFF; 512];
+    sector[..4].copy_from_slice(&0u32.to_le_bytes());
+    sector[508..].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes());
+    file.extend(sector);
+    assert!(parse_automatic(file.clone()).is_ok());
+    // Entries well past the first directory sector.
+    make_storages(&mut file, &["20", "21", "22"]);
+    let error = parse_automatic(file).unwrap_err().to_string();
+    assert!(error.contains("exceeds limit 2"), "{error}");
+}
+
+/// A compound file of 4096-byte sectors: the FAT, then two directory sectors holding the root
+/// and 40 empty streams.
+fn cfb_4096() -> Vec<u8> {
+    const END: u32 = 0xFFFF_FFFE;
+    const NONE: u32 = u32::MAX;
+    let mut file = vec![0; 3 * 4096 + 4096];
+    file[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+    for (at, value) in [(26, 4u16), (28, 0xFFFE), (30, 12), (32, 6)] {
+        file[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    for (at, value) in [(44, 1u32), (48, 1), (56, 4096), (60, END), (68, END)] {
+        file[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    file[80..512].fill(0xFF);
+    file[4096..8192].fill(0xFF);
+    for (i, next) in [0xFFFF_FFFD, 2, END].into_iter().enumerate() {
+        file[4096 + i * 4..4100 + i * 4].copy_from_slice(&u32::to_le_bytes(next));
+    }
+    for i in 0..41u32 {
+        let name = if i == 0 {
+            "Root Entry".to_string()
+        } else {
+            format!("{i:x}")
+        };
+        let name = common::utf16z(&name);
+        let e = &mut file[8192 + i as usize * 128..][..128];
+        e[..name.len()].copy_from_slice(&name);
+        e[64..66].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        e[66] = if i == 0 { 5 } else { 2 };
+        let right = if i == 0 || i == 40 { NONE } else { i + 1 };
+        let child = if i == 0 { 1 } else { NONE };
+        for (at, value) in [(68, NONE), (72, right), (76, child), (116, END)] {
+            e[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    file
+}
+
+#[test]
+fn storages_are_counted_in_4096_byte_sectors() {
+    let mut file = cfb_4096();
+    assert_eq!(parse_automatic(file.clone()).unwrap().entries.len(), 40);
+    // Entries of the second directory sector.
+    make_storages(&mut file, &["22", "23", "24"]);
+    let error = parse_automatic(file).unwrap_err().to_string();
+    assert!(error.contains("exceeds limit 2"), "{error}");
 }

@@ -219,11 +219,13 @@ impl Streams {
 
 /// The most directory entries and storages a file may have before it is opened.
 const MAX_DIRECTORY_ENTRIES: usize = 2 * MAX_JUMPLIST_ENTRIES;
-const MAX_STORAGES: usize = 16;
+const MAX_STORAGES: usize = 2;
 
-/// `OleFile` builds the full path of every directory entry, so nested storages make it use
-/// memory with the square of the file's size. A Jump List has none: walk the directory first
-/// and refuse a file with many. Whatever cannot be walked here, `OleFile::parse` rejects.
+/// A workaround for `frnsc_ole`: `OleFile::parse` builds the full path of every directory
+/// entry, repeating the names of the storages above it, so nested storages make it use memory
+/// with the square of the file's size. A Jump List has no storage: walk the directory first and
+/// refuse a file with more than a couple. Whatever cannot be walked here, `OleFile::parse`
+/// rejects. Remove this once frnsc-ole is fixed (tracked in the hub's `docs/backlog.md`).
 fn check_directory(data: &[u8]) -> ForensicResult<()> {
     // Sector numbers from here up are markers, not sectors.
     const END_OF_CHAIN: u32 = 0xFFFF_FFFE;
