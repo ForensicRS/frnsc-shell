@@ -20,4 +20,5 @@ pub use lnk::{
     ExtraData, LinkHeader, LinkInfo, LnkAnomaly, MAX_EXTRA_BLOCKS, MAX_LNK_SIZE, PathSource,
     ShellLink, StringData, Tracker, has_trailing_data, is_link_header, parse_link,
 };
+pub use parser::jumplist::{FIELDS as JUMPLIST_FIELDS, JumpListParserFactory};
 pub use parser::lnk::{FIELDS as LNK_FIELDS, LnkParserFactory};

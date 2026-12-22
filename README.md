@@ -3,9 +3,8 @@
 Windows shell data: shell items, the building block of ShellBags, shortcuts (`.lnk`) and Jump
 Lists. Pure Rust, no Windows APIs.
 
-**Implements:** `ArtifactParserFactory` for shortcuts (`windows.lnk`). Both kinds of Jump
-List can be read (`parse_automatic`, `parse_custom`); the Jump List parser, format openers
-(`FormatFactory`) and provider hooks are planned.
+**Implements:** `ArtifactParserFactory` for shortcuts (`windows.lnk`) and Jump Lists
+(`windows.jumplists`). Format openers (`FormatFactory`) and provider hooks are planned.
 
 Built on [`forensic-rs`](https://github.com/ForensicRS/forensic-rs). The decoder is a pure
 function over bytes, so it runs the same on a live system, a parsed image or a test fixture.
@@ -26,6 +25,13 @@ assert_eq!(item.name(), r"C:\");
 `LnkParserFactory::new()` reads every `*.lnk` on the source. `with_folders` and `with_files`
 narrow that; an empty list selects nothing. Fields are declared in `LNK_FIELDS`;
 `lnk.drive_type` is the raw `DRIVE_*` number and `lnk.volume_serial` is 8 upper-case hex digits.
+
+## The `windows.jumplists` parser
+
+`JumpListParserFactory::new()` reads every `*.automaticDestinations-ms` and
+`*.customDestinations-ms` on the source, one record per entry, and is narrowed the same way as
+the LNK parser. A file given to `with_files` under another name is read as the kind its content
+starts as. Fields are declared in `JUMPLIST_FIELDS`.
 
 ## Testing
 

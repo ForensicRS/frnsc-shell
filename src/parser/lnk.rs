@@ -159,7 +159,7 @@ fn fill(
     if has_trailing_data(link, data) {
         let mut anomalies = vec![LnkAnomaly::TrailingData];
         anomalies.extend(link.anomalies());
-        set_anomalies(record, &anomalies);
+        set_anomalies(record, anomalies.iter().map(LnkAnomaly::as_str));
     }
     // The record stands without them, so a filesystem that cannot tell is no error.
     if let Ok(metadata) = fs.metadata(found.path.as_path()) {

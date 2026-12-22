@@ -41,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `windows.lnk` parser (`LnkParserFactory`, fields `LNK_FIELDS`): one record per `.lnk` on the
   source, or under the folders (`with_folders`) and in the files (`with_files`) given. Files at
   the locations of `WindowsUserRecentFiles` and `WindowsStartupFolders` are labelled with them.
+- `windows.jumplists` parser (`JumpListParserFactory`, fields `JUMPLIST_FIELDS`): one record per
+  Jump List entry, with `@timestamp` from the `DestList` last access. An entry with no usable
+  link target takes the `DestList` path; `lnk.anomalies` gains `missing_link` and `orphan_link`;
+  carved links have `jumplist.found_by = "signature"`. Files at the locations of
+  `WindowsUserAutomaticDestinationsJumpLists` and `WindowsUserCustomDestinationsJumpLists` are
+  labelled with them.
 
 ### Fixed
 

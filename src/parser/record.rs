@@ -4,7 +4,7 @@ use forensic_rs::dictionary;
 use forensic_rs::prelude::*;
 
 use super::find::Found;
-use crate::lnk::{LnkAnomaly, ShellLink};
+use crate::lnk::{LnkAnomaly, PathSource, ShellLink};
 
 /// Where the record comes from: the artifact's path, how it was found and whose profile it is in.
 pub(super) fn artifact_fields(data: &mut ForensicData, found: &Found) {
@@ -32,10 +32,7 @@ fn profile(path: &str) -> Option<&str> {
 /// What the link says about its target. Times and values that are not set are left out.
 pub(super) fn link_fields(data: &mut ForensicData, link: &ShellLink) {
     if let Some((path, source)) = link.target() {
-        let name = path.trim_end_matches('\\').rsplit(['\\', '/']).next();
-        set_text(data, dictionary::FILE_NAME, name.map(str::to_string));
-        set_text(data, dictionary::FILE_PATH, Some(path));
-        data.set("lnk.path_source", source.as_str());
+        set_target(data, path, source);
     }
     let header = &link.header;
     data.set(dictionary::FILE_SIZE, u64::from(header.file_size));
@@ -74,13 +71,24 @@ pub(super) fn link_fields(data: &mut ForensicData, link: &ShellLink) {
         set_text(data, "lnk.machine_id", Some(tracker.machine_id.clone()));
         set_text(data, "lnk.mac_address", tracker.mac_address());
     }
-    set_anomalies(data, &link.anomalies());
+    set_anomalies(data, link.anomalies().iter().map(LnkAnomaly::as_str));
+}
+
+/// `file.path`, `file.name` and where they were taken from.
+pub(super) fn set_target(data: &mut ForensicData, path: String, source: PathSource) {
+    let name = path.trim_end_matches('\\').rsplit(['\\', '/']).next();
+    set_text(data, dictionary::FILE_NAME, name.map(str::to_string));
+    set_text(data, dictionary::FILE_PATH, Some(path));
+    data.set("lnk.path_source", source.as_str());
 }
 
 /// `lnk.anomalies`, absent when there are none.
-pub(super) fn set_anomalies(data: &mut ForensicData, anomalies: &[LnkAnomaly]) {
-    if !anomalies.is_empty() {
-        let names = anomalies.iter().map(|a| Text::Borrowed(a.as_str()));
+pub(super) fn set_anomalies(
+    data: &mut ForensicData,
+    anomalies: impl IntoIterator<Item = &'static str>,
+) {
+    let mut names = anomalies.into_iter().map(Text::Borrowed).peekable();
+    if names.peek().is_some() {
         data.insert(
             Text::Borrowed("lnk.anomalies"),
             Field::Array(names.collect()),
@@ -88,7 +96,7 @@ pub(super) fn set_anomalies(data: &mut ForensicData, anomalies: &[LnkAnomaly]) {
     }
 }
 
-fn set_text(data: &mut ForensicData, field: &'static str, value: Option<String>) {
+pub(super) fn set_text(data: &mut ForensicData, field: &'static str, value: Option<String>) {
     if let Some(value) = value.filter(|value| !value.is_empty()) {
         data.set(field, value);
     }
