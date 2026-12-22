@@ -72,3 +72,27 @@ jobs:
         EOF
 
     - uses: EmbarkStudios/cargo-deny-action@v2
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up the minimum supported Rust version
+      uses: dtolnay/rust-toolchain@1.88
+
+    - name: Use the ForensicRS development branches
+      # forensic-rs 0.14 and its sibling crates are not on crates.io yet. Developers patch them
+      # to their local checkouts in this same (gitignored) file; CI patches them to GitHub.
+      run: |
+        mkdir -p .cargo
+        cat > .cargo/config.toml <<'EOF'
+        [patch.crates-io]
+        forensic-rs = { git = "https://github.com/ForensicRS/forensic-rs", branch = "v14" }
+        frnsc-ole = { git = "https://github.com/ForensicRS/frnsc-ole", branch = "master" }
+        EOF
+
+    - uses: Swatinem/rust-cache@v2
+
+    # `+1.88` overrides the newer toolchain rust-toolchain.toml pins.
+    - run: cargo +1.88 check --all-targets --all-features

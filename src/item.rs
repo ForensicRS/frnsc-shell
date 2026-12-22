@@ -179,7 +179,12 @@ pub fn parse_shell_item(data: &[u8]) -> ForensicResult<ShellItem> {
     if let Some(entry) = archive_entry(item) {
         return Ok(ShellItem::ArchiveEntry(entry));
     }
-    let class_type = item[2];
+    let Some(&class_type) = item.get(2) else {
+        return Err(corrupted(
+            0,
+            format!("shell item of {size} bytes cut at {}", item.len()),
+        ));
+    };
     Ok(match class_type {
         // A drive under a namespace root, as Windows 10+ records it: signature at 6, letter at 13.
         0x1F if item.len() >= 16 && item[3] == 0 && item[6..10] == DRIVE_SIGNATURE => {

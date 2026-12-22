@@ -11,3 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Shell item decoder (`parse_shell_item`, `ShellItem`, `FileEntry`, `NetworkLocation`,
   `ArchiveEntry`), moved from `frnsc-winreg-activity`. `ShellItem::is_absolute` is now public.
+
+### Fixed
+
+- `parse_shell_item` no longer panics on a buffer of two bytes whose declared size is larger
+  (e.g. `40 00`): it returns a corrupted-format error. The only behaviour change from the
+  decoder as moved.

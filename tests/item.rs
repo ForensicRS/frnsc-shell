@@ -79,6 +79,33 @@ fn malformed_items_are_errors_not_panics() {
     ] {
         let _ = parse_shell_item(&data);
     }
+    // A declared size that reaches past a buffer too short to hold the class type.
+    assert!(parse_shell_item(&[0x40, 0x00]).is_err());
+    // No length or class type panics, whatever size the item claims.
+    for len in 2..=0x60 {
+        for class_type in 0..=u8::MAX {
+            for fill in [0x00, 0x41, 0xFF] {
+                let mut data = vec![fill; len];
+                data[..2].copy_from_slice(&u16::MAX.to_le_bytes());
+                if let Some(byte) = data.get_mut(2) {
+                    *byte = class_type;
+                }
+                let _ = parse_shell_item(&data);
+            }
+        }
+    }
+    // Nor does any truncation of a well-formed item.
+    for item in [
+        my_computer(),
+        volume(r"C:\"),
+        directory("A~1", "A long name", 0, 0, 0),
+        share(r"\\server\share"),
+        archive_entry("name", "a/"),
+    ] {
+        for len in 0..item.len() {
+            let _ = parse_shell_item(&item[..len]);
+        }
+    }
     // A FAT date with month 0 is no time at all, not an error.
     let ShellItem::File(dir) = parse_shell_item(&directory("X", "X", 0x0000_0001, 0, 0)).unwrap()
     else {
