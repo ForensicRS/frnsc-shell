@@ -1,0 +1,40 @@
+# frnsc-shell Agent Guide
+
+## Project Overview
+
+frnsc-shell decodes Windows shell data: shell items now; LNK files and Jump Lists, with their
+`forensic-rs` parsers, format openers and provider hooks, are planned. It holds the
+ecosystem's only shell item decoder.
+
+**Depends on:** [`forensic-rs`](https://github.com/ForensicRS/forensic-rs) 0.14 and
+[`frnsc-ole`](https://github.com/ForensicRS/frnsc-ole) 0.1. Add no other dependency.
+
+## Review discipline
+
+Apply the `forensic-rs-tool-review` skill (copied into `.claude/skills/`) to every change here.
+
+## Module structure
+
+- `src/item.rs`: `ShellItem` and friends, `parse_shell_item`, known folders, FAT times.
+
+## Error handling
+
+Use `ForensicResult<T>`/`ForensicError`. Input is hostile: no `unsafe`, no panics, every
+count, offset and size checked. A damaged structure is an `Err`, never a silent gap.
+
+## Sources
+
+Formats come from [MS-SHLLINK] and the libyal dtformats documentation. Copy no code from
+Juntei, kumade or `ys-*` (RPL-1.5).
+
+## Testing
+
+Test fixtures are built by test code (`tests/common/`); there are no dev-dependencies.
+
+## The gate
+
+```sh
+cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings \
+  && cargo test --all-targets --all-features && cargo test --doc \
+  && cargo doc --no-deps && cargo deny check
+```

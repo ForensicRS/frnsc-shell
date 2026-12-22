@@ -1,0 +1,16 @@
+[package]
+name = "frnsc-shell"
+version = "0.1.0"
+authors = ["Samuel Garcés Marín <samuel.garces@protonmail.com>"]
+keywords = ["forensic", "windows", "lnk", "jumplist", "cybersecurity"]
+categories = ["parsing"]
+description = "Pure rust decoder of Windows shell items, with LNK and Jump List parsers for forensic-rs"
+license = "MIT"
+edition = "2024"
+rust-version = "1.88"
+repository = "https://github.com/ForensicRS/frnsc-shell"
+exclude = ["/artifacts"]
+
+[dependencies]
+forensic-rs = "0.14"
+frnsc-ole = "0.1"
