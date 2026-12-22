@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entries), which pairs each entry with its link and keeps links that have no entry. Unreadable,
   oddly named or repeated streams and entry numbers, and streams that share sectors, are reported.
   A compound file with more than 2 storages is refused.
+- Custom destinations Jump Lists: `parse_custom` (`CustomDestinations`: categories and their
+  links). Where the structure breaks, or data follows the last category, links are found by
+  their header signature and marked `carved`. Category names are cut to 260 characters and
+  link headers inside other links are reported.
 - `windows.lnk` parser (`LnkParserFactory`, fields `LNK_FIELDS`): one record per `.lnk` on the
   source, or under the folders (`with_folders`) and in the files (`with_files`) given. Files at
   the locations of `WindowsUserRecentFiles` and `WindowsStartupFolders` are labelled with them.

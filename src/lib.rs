@@ -12,8 +12,9 @@ mod parser;
 pub use idlist::{IdList, MAX_ID_LIST_ITEMS, parse_id_list, push_segment};
 pub use item::{ArchiveEntry, FileEntry, NetworkLocation, ShellItem, parse_shell_item};
 pub use jumplist::{
-    AutomaticDestinations, AutomaticEntry, DestEntry, DestList, MAX_JUMPLIST_ENTRIES,
-    MAX_JUMPLIST_SIZE, parse_automatic, parse_destlist,
+    AutomaticDestinations, AutomaticEntry, Category, CustomDestinations, CustomEntry, DestEntry,
+    DestList, MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_SIZE, parse_automatic, parse_custom,
+    parse_destlist,
 };
 pub use lnk::{
     ExtraData, LinkHeader, LinkInfo, LnkAnomaly, MAX_EXTRA_BLOCKS, MAX_LNK_SIZE, PathSource,

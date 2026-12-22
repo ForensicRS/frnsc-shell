@@ -3,8 +3,9 @@
 Windows shell data: shell items, the building block of ShellBags, shortcuts (`.lnk`) and Jump
 Lists. Pure Rust, no Windows APIs.
 
-**Implements:** `ArtifactParserFactory` for shortcuts (`windows.lnk`). Automatic destinations Jump
-Lists can be read (`parse_automatic`); the Jump List parser, format openers (`FormatFactory`) and provider hooks are planned.
+**Implements:** `ArtifactParserFactory` for shortcuts (`windows.lnk`). Both kinds of Jump
+List can be read (`parse_automatic`, `parse_custom`); the Jump List parser, format openers
+(`FormatFactory`) and provider hooks are planned.
 
 Built on [`forensic-rs`](https://github.com/ForensicRS/forensic-rs). The decoder is a pure
 function over bytes, so it runs the same on a live system, a parsed image or a test fixture.

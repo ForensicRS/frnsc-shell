@@ -1,10 +1,13 @@
 mod common;
 
-use common::{Dest, LinkBuilder, cfb, destlist, dir_entry};
+use common::{
+    Dest, LNK_CLASS, LinkBuilder, cfb, custom, destlist, dir_entry, known_category, named_category,
+    tasks_category,
+};
 use forensic_rs::prelude::*;
 use frnsc_shell::{
-    AutomaticDestinations, AutomaticEntry, MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_SIZE,
-    parse_automatic, parse_destlist,
+    AutomaticDestinations, AutomaticEntry, Category, CustomDestinations, CustomEntry,
+    MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_SIZE, parse_automatic, parse_custom, parse_destlist,
 };
 
 const TIME: u64 = 133_000_000_000_000_000;
@@ -518,4 +521,237 @@ fn storages_are_counted_in_4096_byte_sectors() {
     make_storages(&mut file, &["22", "23", "24"]);
     let error = parse_automatic(file).unwrap_err().to_string();
     assert!(error.contains("exceeds limit 2"), "{error}");
+}
+
+fn names(list: &CustomDestinations) -> Vec<String> {
+    let name = |e: &CustomEntry| e.link.strings.name.clone().unwrap_or_default();
+    list.entries.iter().map(name).collect()
+}
+
+fn three_links() -> Vec<u8> {
+    custom(&[tasks_category(&[link("one"), link("two"), link("three")])])
+}
+
+/// Where the nth link of a file starts.
+fn link_at(data: &[u8], n: usize) -> usize {
+    let guids = data
+        .windows(16)
+        .enumerate()
+        .filter(|(_, w)| *w == LNK_CLASS);
+    // Each link holds the class GUID too, four bytes in.
+    guids.map(|(i, _)| i).step_by(2).nth(n).unwrap() + 16
+}
+
+#[test]
+fn three_category_types() {
+    let data = custom(&[
+        named_category("Pinned ñ", &[link("a"), link("b")]),
+        known_category(1),
+        known_category(2),
+        known_category(9),
+        tasks_category(&[link("c")]),
+    ]);
+    let list = parse_custom(&data).unwrap();
+    assert!(list.errors.is_empty(), "{:?}", list.errors);
+    let pinned = Category::Custom("Pinned ñ".into());
+    assert_eq!(
+        list.categories,
+        [
+            pinned.clone(),
+            Category::Frequent,
+            Category::Recent,
+            Category::Unknown(9),
+            Category::Tasks,
+        ]
+    );
+    assert_eq!(names(&list), ["a", "b", "c"]);
+    let of: Vec<_> = list.entries.iter().map(|e| e.category.as_ref()).collect();
+    assert_eq!(of, [Some(&pinned), Some(&pinned), Some(&Category::Tasks)]);
+    assert!(list.entries.iter().all(|e| !e.carved));
+    assert!(list.entries.iter().all(|e| e.link.errors.is_empty()));
+}
+
+#[test]
+fn no_categories_and_not_the_format() {
+    let list = parse_custom(&custom(&[])).unwrap();
+    assert!(list.entries.is_empty() && list.errors.is_empty());
+    assert!(parse_custom(&[]).is_err());
+    assert!(parse_custom(&[2, 0, 0, 0, 0, 0, 0, 0]).is_err());
+    let mut data = three_links();
+    data[0] = 3;
+    assert!(parse_custom(&data).is_err());
+    let error = parse_custom(&vec![0; MAX_JUMPLIST_SIZE + 1]).unwrap_err();
+    assert!(error.to_string().contains("limit"), "{error}");
+}
+
+#[test]
+fn a_break_falls_back_to_the_signature() {
+    let sound = three_links();
+    let mut data = sound.clone();
+    let second = link_at(&data, 1);
+    data[second] = 0;
+    let list = parse_custom(&data).unwrap();
+    assert_eq!(names(&list), ["one", "three"]);
+    assert_eq!(list.entries[0].category, Some(Category::Tasks));
+    assert!(!list.entries[0].carved);
+    assert_eq!(list.entries[1].category, None);
+    assert!(list.entries[1].carved);
+    assert_eq!(list.errors.len(), 1, "{:?}", list.errors);
+
+    // A damaged class GUID leaves the link itself to be found.
+    let mut data = sound.clone();
+    data[second - 16] = 0;
+    let list = parse_custom(&data).unwrap();
+    assert_eq!(names(&list), ["one", "two", "three"]);
+    assert!(list.entries[1].carved && list.entries[2].carved);
+    assert_eq!(list.errors.len(), 1, "{:?}", list.errors);
+}
+
+#[test]
+fn a_link_with_no_end_keeps_its_place_and_hides_none() {
+    let mut data = three_links();
+    let third = link_at(&data, 2);
+    // The terminal block of the second link becomes a block larger than the file.
+    let terminal = third - 20;
+    data[terminal..terminal + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    let list = parse_custom(&data).unwrap();
+    assert_eq!(names(&list), ["one", "two", "three"]);
+    assert_eq!(list.entries[1].category, Some(Category::Tasks));
+    assert!(!list.entries[1].carved && !list.entries[1].link.errors.is_empty());
+    assert!(list.entries[2].carved);
+    assert_eq!(list.errors.len(), 1, "{:?}", list.errors);
+}
+
+#[test]
+fn a_link_that_swallows_the_next_one_does_not_hide_it() {
+    let inner = link("inner");
+    let outer = LinkBuilder {
+        name: Some("outer"),
+        extra: vec![common::block(0xA000_00FF, &inner)],
+        ..Default::default()
+    };
+    let data = custom(&[tasks_category(&[outer.build()])]);
+    let list = parse_custom(&data).unwrap();
+    assert_eq!(names(&list), ["outer"]);
+    assert!(
+        said(&list.errors, "1 link header(s) inside"),
+        "{:?}",
+        list.errors
+    );
+
+    // With the structure broken after it, the inner one is read too.
+    let mut data = data;
+    let footer = data.len() - 4;
+    data[footer] = 0;
+    let list = parse_custom(&data).unwrap();
+    assert_eq!(names(&list), ["outer", "inner"]);
+    assert!(list.entries[1].carved);
+}
+
+#[test]
+fn data_after_the_last_category_is_reported_and_searched() {
+    let mut data = custom(&[tasks_category(&[link("a")])]);
+    data.extend([7; 10]);
+    let list = parse_custom(&data).unwrap();
+    assert!(said(&list.errors, "10 bytes after"), "{:?}", list.errors);
+
+    // A category count that is too low.
+    let mut data = custom(&[tasks_category(&[link("a")]), tasks_category(&[link("b")])]);
+    data[4] = 1;
+    let list = parse_custom(&data).unwrap();
+    assert_eq!(names(&list), ["a", "b"]);
+    assert!(list.entries[1].carved);
+    assert_eq!(list.errors.len(), 1, "{:?}", list.errors);
+}
+
+#[test]
+fn long_category_names_are_cut_and_counted() {
+    let long = "x".repeat(65_535);
+    let data = custom(&[
+        named_category(&long, &[link("a")]),
+        named_category(&long, &[link("b")]),
+    ]);
+    let list = parse_custom(&data).unwrap();
+    let cut = Category::Custom("x".repeat(260));
+    assert_eq!(list.categories, [cut.clone(), cut.clone()]);
+    assert_eq!(list.entries[1].category, Some(cut));
+    assert_eq!(list.errors.len(), 1, "{:?}", list.errors);
+    assert!(
+        said(&list.errors, "2 category name(s)"),
+        "{:?}",
+        list.errors
+    );
+}
+
+#[test]
+fn hostile() {
+    let data = custom(&[
+        named_category("n", &[link("a")]),
+        known_category(1),
+        tasks_category(&[link("b")]),
+    ]);
+    for end in 0..data.len() {
+        match parse_custom(&data[..end]) {
+            Ok(list) => assert!(!list.errors.is_empty(), "cut at {end}"),
+            Err(_) => assert!(end < 12, "cut at {end}"),
+        }
+    }
+
+    // Counts far past what is there.
+    let mut many = data.clone();
+    many[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    let list = parse_custom(&many).unwrap();
+    assert_eq!(list.entries.len(), 2);
+    assert_eq!(list.errors.len(), 1, "{:?}", list.errors);
+    let mut many = custom(&[tasks_category(&[link("a")])]);
+    many[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+    let list = parse_custom(&many).unwrap();
+    assert_eq!(list.entries.len(), 1);
+    assert_eq!(list.errors.len(), 1, "{:?}", list.errors);
+
+    // More categories than are kept.
+    let categories = vec![known_category(1); MAX_JUMPLIST_ENTRIES + 1];
+    let list = parse_custom(&custom(&categories)).unwrap();
+    assert_eq!(list.categories.len(), MAX_JUMPLIST_ENTRIES);
+    assert!(said(&list.errors, "exceeds limit"), "{:?}", list.errors);
+
+    // More entries than are read, in order and by signature.
+    let links = vec![link("a"); MAX_JUMPLIST_ENTRIES + 1];
+    let mut file = custom(&[tasks_category(&links)]);
+    let list = parse_custom(&file).unwrap();
+    assert_eq!(list.entries.len(), MAX_JUMPLIST_ENTRIES);
+    assert!(said(&list.errors, "exceeds limit"), "{:?}", list.errors);
+    file[12] = 9; // no such category type
+    let list = parse_custom(&file).unwrap();
+    assert_eq!(list.entries.len(), MAX_JUMPLIST_ENTRIES);
+    assert!(list.entries.iter().all(|e| e.carved));
+    assert!(said(&list.errors, "exceeds limit"), "{:?}", list.errors);
+}
+
+/// Headers that each claim the rest of the file and point every string at one long run: what
+/// is kept of them must not be the run once for each.
+#[test]
+fn carved_links_do_not_share_bytes() {
+    let mut header = link("x");
+    header.truncate(0x4C);
+    header[20..24].copy_from_slice(&0x82u32.to_le_bytes()); // LinkInfo, Unicode
+    let count = 2_000;
+    let each = 0x4C + 36;
+    let run = count * each;
+    let mut data = [2u32, 1, 0].map(u32::to_le_bytes).concat();
+    for i in 0..count {
+        let offset = (run - i * each - 0x4C) as u32;
+        data.extend(&header);
+        let info = [u32::MAX, 0x24, 1, 0, offset, 0, offset, offset, offset];
+        data.extend(info.map(u32::to_le_bytes).concat());
+    }
+    data.resize(data.len() + 200_000, b'A');
+    let list = parse_custom(&data).unwrap();
+    assert_eq!(list.entries.len(), count);
+    let kept = |e: &CustomEntry| {
+        let info = e.link.link_info.as_ref().unwrap();
+        info.local_base_path.as_ref().map_or(0, String::len)
+    };
+    let total: usize = list.entries.iter().map(kept).sum();
+    assert!(total <= data.len(), "{total}");
 }

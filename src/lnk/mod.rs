@@ -13,6 +13,7 @@ use forensic_rs::prelude::*;
 use crate::idlist::{IdList, parse_id_list};
 
 pub use extra::{ExtraData, MAX_EXTRA_BLOCKS, Tracker};
+pub(crate) use header::LINK_CLSID;
 pub use header::{LinkHeader, is_link_header};
 pub use linkinfo::LinkInfo;
 pub use strings::StringData;
@@ -41,6 +42,13 @@ pub struct ShellLink {
     single_byte: linkinfo::SingleByte,
     /// What could not be read: empty for a sound link.
     pub errors: Vec<ForensicError>,
+}
+
+impl ShellLink {
+    /// Whether the terminal block was reached, so that [ShellLink::size] is where it ends.
+    pub(crate) fn is_terminated(&self) -> bool {
+        self.terminated
+    }
 }
 
 /// Decodes the link at the start of `data`. An `Err` means there is no link to speak of: no

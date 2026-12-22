@@ -320,6 +320,54 @@ pub fn tracker(machine: &str, droids: [[u8; 16]; 4]) -> Vec<u8> {
     block(0xA000_0003, &body)
 }
 
+/// The footer of a custom destinations category.
+pub const FOOTER: [u8; 4] = 0xBABF_FBABu32.to_le_bytes();
+
+/// The class GUID before each link of a custom destinations file.
+pub const LNK_CLASS: [u8; 16] = [1, 0x14, 2, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46];
+
+fn shell_entries(links: &[Vec<u8>]) -> Vec<u8> {
+    let mut data = (links.len() as u32).to_le_bytes().to_vec();
+    for link in links {
+        data.extend(LNK_CLASS);
+        data.extend(link);
+    }
+    data
+}
+
+/// A category of type 0, with its footer.
+pub fn named_category(name: &str, links: &[Vec<u8>]) -> Vec<u8> {
+    let text = utf16z(name);
+    let units = text.len() / 2 - 1;
+    let mut data = 0u32.to_le_bytes().to_vec();
+    data.extend((units as u16).to_le_bytes());
+    data.extend(&text[..units * 2]);
+    data.extend(shell_entries(links));
+    data.extend(FOOTER);
+    data
+}
+
+/// A category of type 1: the system's own list, 1 frequent or 2 recent.
+pub fn known_category(identifier: u32) -> Vec<u8> {
+    [1u32.to_le_bytes(), identifier.to_le_bytes(), FOOTER].concat()
+}
+
+/// A category of type 2, the application's tasks.
+pub fn tasks_category(links: &[Vec<u8>]) -> Vec<u8> {
+    let mut data = 2u32.to_le_bytes().to_vec();
+    data.extend(shell_entries(links));
+    data.extend(FOOTER);
+    data
+}
+
+/// A custom destinations file.
+pub fn custom(categories: &[Vec<u8>]) -> Vec<u8> {
+    let count = categories.len() as u32;
+    let mut data = [2u32, count, 0].map(u32::to_le_bytes).concat();
+    data.extend(categories.concat());
+    data
+}
+
 /// A minimal compound file: 512-byte sectors, FAT, mini-FAT and a directory whose streams are
 /// chained as right siblings of the root's child. Streams under 4096 bytes are mini streams.
 pub fn cfb(streams: &[(&str, &[u8])]) -> Vec<u8> {

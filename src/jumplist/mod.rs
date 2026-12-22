@@ -1,13 +1,16 @@
 //! Jump Lists: the recent and pinned items Windows keeps for each application.
 //! `*.automaticDestinations-ms` files are compound files holding one link per stream and a
-//! `DestList` stream describing them.
+//! `DestList` stream describing them. `*.customDestinations-ms` files hold categories of links
+//! one after the other.
 
 mod automatic;
+mod custom;
 mod destlist;
 
 use forensic_rs::prelude::*;
 
 pub use automatic::{AutomaticDestinations, AutomaticEntry, parse_automatic};
+pub use custom::{Category, CustomDestinations, CustomEntry, parse_custom};
 pub use destlist::{DestEntry, DestList, parse_destlist};
 
 /// The largest Jump List file read.
