@@ -51,6 +51,11 @@ The openers also stay within the resolver's `Limits::materialize_in_memory_limit
 default limits, a Jump List over 32 MiB is not mounted as an object. The `windows.jumplists`
 parser reads up to 64 MiB.
 
+The automatic destinations probe reads only the header and the directory of a compound file. A
+mounted object is held in memory: a link its fields; a Jump List the whole file (an automatic one
+with its parsed directory), one segment per link and at most 100 error lines. The resolver's cache
+charges it the file's size only.
+
 ## Testing
 
 Fixtures are built by test code; the repository holds no evidence.

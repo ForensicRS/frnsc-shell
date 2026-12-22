@@ -45,6 +45,9 @@ pub struct CustomEntry {
     pub link: ShellLink,
     /// Where the link starts in the file.
     pub offset: usize,
+    /// How many bytes from `offset` the link was read from. Reading them again gives the same
+    /// link.
+    pub len: usize,
     /// Found by its header signature, not by walking the file's structure.
     pub carved: bool,
 }
@@ -219,8 +222,8 @@ impl<'d> Walk<'d> {
         }
         let start = self.at;
         let rest = self.data.get(start..).unwrap_or_default();
-        let link = parse_link(rest.get(..MAX_LNK_SIZE).unwrap_or(rest))
-            .map_err(|error| self.broken(0, error.to_string()))?;
+        let window = rest.get(..MAX_LNK_SIZE).unwrap_or(rest);
+        let link = parse_link(window).map_err(|error| self.broken(0, error.to_string()))?;
         if !self.items.take(&link) {
             return Err(Stop::Items);
         }
@@ -233,6 +236,7 @@ impl<'d> Walk<'d> {
             category: Some(category.clone()),
             link,
             offset: start,
+            len: window.len(),
             carved: false,
         });
         if !ended {
@@ -274,7 +278,8 @@ impl<'d> Walk<'d> {
             let rest = self.data.get(start..).unwrap_or_default();
             let window = rest.get(..MAX_LNK_SIZE).unwrap_or(rest);
             let bounded = next.and_then(|next| window.get(..next - start));
-            let mut link = parse_link(bounded.unwrap_or(window));
+            let mut given = bounded.unwrap_or(window);
+            let mut link = parse_link(given);
             let ended = link.as_ref().is_ok_and(ShellLink::is_terminated);
             if bounded.is_some() && !ended {
                 match self.reread(window) {
@@ -283,6 +288,7 @@ impl<'d> Walk<'d> {
                             || link.as_ref().map_or(true, |link| whole.size > link.size) =>
                     {
                         link = Ok(whole);
+                        given = window;
                     }
                     Some(_) => {}
                     None => cut += 1,
@@ -300,6 +306,7 @@ impl<'d> Walk<'d> {
                 category: None,
                 link,
                 offset: start,
+                len: given.len(),
                 carved: true,
             });
         }

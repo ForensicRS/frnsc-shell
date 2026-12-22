@@ -1,15 +1,16 @@
 //! [`FormatFactory`] openers for LNK and Jump List files. Each yields a [`StructuredObject`]:
 //! a link's fields as attributes, or one child link per entry of a Jump List.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use forensic_rs::prelude::*;
 use forensic_rs::traits::vfs::VMetadata;
 use frnsc_ole::OleFile;
 
-use crate::jumplist::{MAX_JUMPLIST_SIZE, has_dest_list, parse_compound, parse_custom};
+use crate::jumplist::{MAX_JUMPLIST_SIZE, NoLink, parse_compound, parse_custom, walk_directory};
 use crate::lnk::{LINK_CLSID, MAX_LNK_SIZE, ShellLink, is_link_header, parse_link};
 use crate::parser::jumplist::{app_id, unknown_categories};
 use crate::parser::record::{link_fields, trailing_data};
@@ -22,16 +23,26 @@ const CUSTOM_FOOTER: [u8; 4] = 0xBABF_FBABu32.to_le_bytes();
 /// its first link: type, name, entry count and class GUID.
 const CUSTOM_CATEGORY_SIZE: u64 = 4 + 2 + 2 * u16::MAX as u64 + 4 + 16;
 
+/// The most lines of `lnk.errors` or `jumplist.errors` an object keeps. One more says how many
+/// are left out.
+const MAX_OBJECT_ERRORS: usize = 100;
+
 /// Opens a `.lnk` file as an object of kind `lnk`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LnkFormatFactory;
 
 /// Opens a `*.automaticDestinations-ms` file, a compound file with a `DestList` stream, as an
 /// object of kind `jumplist`. With the default `Limits`, one over 32 MiB is not mounted.
+///
+/// The mounted object holds the whole compound file and its directory in memory, though the
+/// resolver's cache charges it the file's size only.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AutomaticDestinationsFormatFactory;
 
 /// Opens a `*.customDestinations-ms` file as an object of kind `jumplist`.
+///
+/// The mounted object holds the whole file and one segment per link in memory, though the
+/// resolver's cache charges it the file's size only.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CustomDestinationsFormatFactory;
 
@@ -96,21 +107,17 @@ impl FormatFactory for AutomaticDestinationsFormatFactory {
         &["automaticdestinations-ms"]
     }
 
-    /// Reads the whole of a compound file, up to the size limit: its `DestList` can be
-    /// anywhere. One over the limit is `No`.
+    /// Reads the header and the directory only, up to a stream named `DestList`. A file over the
+    /// size limit, or one that cannot be read, is `No`: an error here would end the resolver's
+    /// whole search.
     fn probe(
         &self,
         file: &mut dyn VirtualFile,
         ctx: &MountContext<'_>,
     ) -> ForensicResult<ProbeScore> {
+        let max = limit(ctx, MAX_JUMPLIST_SIZE) as u64;
         probing(file, |file| {
-            if read_up_to(file, CFB_MAGIC.len() as u64)? != CFB_MAGIC {
-                return Ok(ProbeScore::No);
-            }
-            file.seek(SeekFrom::Start(0))?;
-            let max = limit(ctx, MAX_JUMPLIST_SIZE);
-            let data = read_up_to(file, max as u64 + 1)?;
-            Ok(if data.len() <= max && has_dest_list(data) {
+            Ok(if has_dest_list(file, max).unwrap_or(false) {
                 ProbeScore::Exact
             } else {
                 ProbeScore::No
@@ -126,6 +133,14 @@ impl FormatFactory for AutomaticDestinationsFormatFactory {
         for entry in list.entries {
             match entry {
                 Ok(entry) => {
+                    // It has no child to show for it.
+                    if let (Some(NoLink::NoStream), Some(dest)) = (entry.no_link, &entry.dest) {
+                        let what = format!(
+                            "DestList entry {} ({}): no stream",
+                            dest.entry_number, dest.path
+                        );
+                        errors.push(ForensicError::invalid_format("JumpList", what));
+                    }
                     if let (Some(link), Some(stream)) = (entry.link, entry.stream) {
                         let name = format!("stream '{stream}'");
                         errors.extend(link_errors(&name, &link));
@@ -137,7 +152,8 @@ impl FormatFactory for AutomaticDestinationsFormatFactory {
         }
         Ok(Mounted::Object(Arc::new(JumpListObject {
             attributes: list_attributes("automatic", &errors, ctx),
-            children: Children::Streams(Box::new(ole), children),
+            children: Children::new(children),
+            source: Source::Streams(Box::new(ole)),
         })))
     }
 }
@@ -197,12 +213,11 @@ impl FormatFactory for CustomDestinationsFormatFactory {
         for (index, entry) in list.entries.iter().enumerate() {
             let name = format!("entry {}", index + 1);
             errors.extend(link_errors(&name, &entry.link));
-            // A link with no end is read with all that follows, as it was here.
-            let left = data.len().saturating_sub(entry.offset);
+            // A link with no end is read from the same bytes as here.
             let len = if entry.link.is_terminated() {
                 entry.link.size
             } else {
-                left.min(MAX_LNK_SIZE)
+                entry.len
             };
             children.push(LocatorSegment::Offset {
                 offset: entry.offset as u64,
@@ -211,9 +226,43 @@ impl FormatFactory for CustomDestinationsFormatFactory {
         }
         Ok(Mounted::Object(Arc::new(JumpListObject {
             attributes: list_attributes("custom", &errors, ctx),
-            children: Children::Ranges(data, children),
+            children: Children::new(children),
+            source: Source::Bytes(data),
         })))
     }
+}
+
+/// Whether the compound file has a stream named `DestList`, and no more than `max` bytes.
+fn has_dest_list(file: &mut dyn VirtualFile, max: u64) -> ForensicResult<bool> {
+    if read_up_to(file, CFB_MAGIC.len() as u64)? != CFB_MAGIC {
+        return Ok(false);
+    }
+    // The size is found by seeking: what a backend reports of it may be wrong.
+    let len = file.seek(SeekFrom::End(0))?;
+    if len > max {
+        return Ok(false);
+    }
+    let mut found = false;
+    walk_directory(file, len, |record| {
+        if record[66] == 2 && is_named_dest_list(record) {
+            found = true;
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })?;
+    Ok(found)
+}
+
+/// Whether a directory record's name, UTF-16 with its NUL, is `DestList`.
+fn is_named_dest_list(record: &[u8; 128]) -> bool {
+    let name = "DestList\0".encode_utf16().flat_map(u16::to_le_bytes);
+    let len = u16::from_le_bytes([record[64], record[65]]);
+    len == 18
+        && record
+            .iter()
+            .zip(name)
+            .all(|(&stored, byte)| stored == byte)
 }
 
 /// Whether a category starts as one does. `None` if it is cut.
@@ -345,7 +394,13 @@ fn set_errors(
     errors: &[ForensicError],
 ) {
     if !errors.is_empty() {
-        let errors = errors.iter().map(|error| Text::from(error.to_string()));
+        let left = errors.len().saturating_sub(MAX_OBJECT_ERRORS);
+        let more = (left > 0).then(|| Text::from(format!("{left} more not listed")));
+        let errors = errors
+            .iter()
+            .take(MAX_OBJECT_ERRORS)
+            .map(|error| Text::from(error.to_string()))
+            .chain(more);
         attributes.insert(Text::Borrowed(name), Field::Array(errors.collect()));
     }
 }
@@ -372,17 +427,31 @@ impl StructuredObject for LinkObject {
     }
 }
 
-/// Where the links of a Jump List are.
-enum Children {
-    /// Streams of a compound file.
-    Streams(Box<OleFile>, Vec<LocatorSegment>),
+/// What the links of a Jump List are read from.
+enum Source {
+    /// The streams of a compound file.
+    Streams(Box<OleFile>),
     /// Byte ranges of the file.
-    Ranges(Vec<u8>, Vec<LocatorSegment>),
+    Bytes(Vec<u8>),
+}
+
+/// The children of a Jump List, in order and for lookup.
+struct Children {
+    order: Vec<LocatorSegment>,
+    known: HashSet<LocatorSegment>,
+}
+
+impl Children {
+    fn new(order: Vec<LocatorSegment>) -> Self {
+        let known = order.iter().cloned().collect();
+        Self { order, known }
+    }
 }
 
 struct JumpListObject {
     attributes: BTreeMap<Text, Field>,
     children: Children,
+    source: Source,
 }
 
 impl StructuredObject for JumpListObject {
@@ -391,19 +460,19 @@ impl StructuredObject for JumpListObject {
     }
 
     fn children(&self) -> ForensicResult<Vec<(LocatorSegment, MountKind)>> {
-        let (Children::Streams(_, segments) | Children::Ranges(_, segments)) = &self.children;
+        let segments = self.children.order.iter();
         Ok(segments
-            .iter()
             .map(|segment| (segment.clone(), MountKind::Object))
             .collect())
     }
 
     fn open_child(&self, segment: &LocatorSegment) -> ForensicResult<Box<dyn VirtualFile>> {
-        match &self.children {
-            Children::Streams(ole, segments) if segments.contains(segment) => {
-                ole.open_child(segment)
-            }
-            Children::Ranges(data, segments) if segments.contains(segment) => {
+        if !self.children.known.contains(segment) {
+            return Err(no_child("JumpList", segment));
+        }
+        match &self.source {
+            Source::Streams(ole) => ole.open_child(segment),
+            Source::Bytes(data) => {
                 let &LocatorSegment::Offset {
                     offset,
                     len: Some(len),
@@ -417,7 +486,6 @@ impl StructuredObject for JumpListObject {
                     .ok_or_else(|| no_child("JumpList", segment))?;
                 Ok(Box::new(Bytes(Cursor::new(bytes.to_vec()))))
             }
-            _ => Err(no_child("JumpList", segment)),
         }
     }
 

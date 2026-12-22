@@ -1,6 +1,6 @@
 mod common;
 
-use std::io::{Read, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use common::*;
@@ -10,7 +10,7 @@ use forensic_rs::prelude::*;
 use forensic_rs::utils::testing::InMemoryVirtualFileSystem;
 use frnsc_shell::{
     AutomaticDestinationsFormatFactory, CustomDestinationsFormatFactory, LnkFormatFactory,
-    MAX_LNK_SIZE, parse_link,
+    MAX_LNK_SIZE, parse_custom, parse_link,
 };
 
 const AUTO: &str = "x/5f7b5f1e01b83767.automaticDestinations-ms";
@@ -382,4 +382,160 @@ fn a_container_filesystem_still_reads_a_link_as_a_file() {
         .unwrap();
     assert_eq!(read, data);
     assert!(fs.read_dir(FPath::new("a.lnk")).is_err());
+}
+
+/// A file that counts the bytes read of it, and fails reads that reach `fails_at`.
+struct Watched {
+    data: std::io::Cursor<Vec<u8>>,
+    read: usize,
+    fails_at: u64,
+}
+
+impl Watched {
+    fn new(data: Vec<u8>) -> Self {
+        Self {
+            data: std::io::Cursor::new(data),
+            read: 0,
+            fails_at: u64::MAX,
+        }
+    }
+}
+
+impl Read for Watched {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.data.position() + buf.len() as u64 > self.fails_at {
+            return Err(std::io::Error::other("bad sector"));
+        }
+        let n = self.data.read(buf)?;
+        self.read += n;
+        Ok(n)
+    }
+}
+
+impl Seek for Watched {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        self.data.seek(position)
+    }
+}
+
+impl VirtualFile for Watched {
+    fn metadata(&self) -> ForensicResult<forensic_rs::traits::vfs::VMetadata> {
+        Err(ForensicError::other("test", "no metadata".to_string()))
+    }
+}
+
+fn probe_watched(factory: &dyn FormatFactory, file: &mut Watched) -> ForensicResult<ProbeScore> {
+    let fs = memory(&[]);
+    file.seek(SeekFrom::Start(3)).unwrap();
+    let score = with_context(&fs, "f", &Limits::default(), |ctx| factory.probe(file, ctx));
+    assert_eq!(file.stream_position().unwrap(), 3, "{}", factory.name());
+    score
+}
+
+#[test]
+fn the_automatic_probe_reads_only_the_directory() {
+    let big = vec![7; 1 << 20];
+    let data = destlist(3, &[Dest::default()]);
+    for (streams, expected) in [
+        (
+            vec![("1", &big[..]), ("2", &big[..]), ("DestList", &data[..])],
+            ProbeScore::Exact,
+        ),
+        (vec![("WordDocument", &big[..])], ProbeScore::No),
+    ] {
+        let mut file = Watched::new(cfb(&streams));
+        let score = probe_watched(&AutomaticDestinationsFormatFactory, &mut file).unwrap();
+        assert_eq!(score, expected);
+        assert!(file.read <= 4096, "{} bytes read", file.read);
+    }
+}
+
+#[test]
+fn a_probe_puts_the_position_back_when_a_read_fails() {
+    for fails_at in [0, 600] {
+        let mut file = Watched::new(automatic());
+        file.fails_at = fails_at;
+        let score = probe_watched(&AutomaticDestinationsFormatFactory, &mut file).unwrap();
+        assert_eq!(score, ProbeScore::No, "failing at {fails_at}");
+    }
+    let mut file = Watched::new(link(r"C:\a.txt"));
+    file.fails_at = 0;
+    assert!(probe_watched(&LnkFormatFactory, &mut file).is_err());
+    let mut file = Watched::new(customs());
+    file.fails_at = 0;
+    assert!(probe_watched(&CustomDestinationsFormatFactory, &mut file).is_err());
+}
+
+fn lines(object: &dyn StructuredObject, name: &str) -> Vec<String> {
+    match object.attributes().get(name) {
+        Some(Field::Array(lines)) => lines.iter().map(ToString::to_string).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_destlist_entry_with_no_stream_is_reported() {
+    let data = destlist(
+        3,
+        &[
+            Dest::default(),
+            Dest {
+                entry_number: 7,
+                path: r"C:\gone.txt",
+                ..Default::default()
+            },
+        ],
+    );
+    let file = cfb(&[("DestList", &data), ("1", &link(r"C:\a.txt"))]);
+    let object = mount(&AutomaticDestinationsFormatFactory, AUTO, file);
+    assert_eq!(object.children().unwrap().len(), 1);
+    let errors = lines(&*object, "jumplist.errors");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("entry 7"), "{}", errors[0]);
+    assert!(errors[0].contains(r"C:\gone.txt"), "{}", errors[0]);
+}
+
+#[test]
+fn an_object_keeps_a_capped_list_of_errors() {
+    let dests: Vec<Dest> = (1..=150)
+        .map(|entry_number| Dest {
+            entry_number,
+            ..Default::default()
+        })
+        .collect();
+    let file = cfb(&[("DestList", &destlist(3, &dests))]);
+    let object = mount(&AutomaticDestinationsFormatFactory, AUTO, file);
+    let errors = lines(&*object, "jumplist.errors");
+    assert_eq!(errors.len(), 101);
+    assert_eq!(errors[100], "50 more not listed");
+}
+
+#[test]
+fn a_child_of_a_cut_link_is_what_was_read_of_it() {
+    // Links without their terminal block, each followed by what no block can start with, so
+    // that reading past the next header gets no further.
+    let mut cut = link(r"C:\a.txt");
+    cut.truncate(cut.len() - 4);
+    cut.extend([0xFF; 8]);
+    let mut data = custom(&[]);
+    data[4] = 1;
+    data.extend(9u32.to_le_bytes());
+    for _ in 0..20 {
+        data.extend(&cut);
+    }
+    let list = parse_custom(&data).unwrap();
+    assert_eq!(list.entries.len(), 20);
+    let object = mount(&CustomDestinationsFormatFactory, CUSTOM, data.clone());
+    let children = object.children().unwrap();
+    let mut copied = 0;
+    for ((segment, _), entry) in children.iter().zip(&list.entries) {
+        let bytes = read(&*object, segment);
+        copied += bytes.len();
+        let link = parse_link(&bytes).unwrap();
+        assert_eq!(link.size, entry.link.size);
+        assert_eq!(link.errors.len(), entry.link.errors.len());
+        assert_eq!(link.target(), entry.link.target());
+    }
+    assert_eq!(children.len(), 20);
+    assert!(copied <= data.len(), "{copied} of {}", data.len());
 }

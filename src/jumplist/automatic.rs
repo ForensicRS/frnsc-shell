@@ -2,11 +2,14 @@
 //! per entry, named by the entry number in lowercase hexadecimal.
 
 use std::collections::{BTreeMap, HashSet};
+use std::io::Cursor;
+use std::ops::ControlFlow;
 
 use forensic_rs::prelude::*;
-use frnsc_ole::{Header, OleFile};
+use frnsc_ole::OleFile;
 
 use super::destlist::{DestEntry, DestList, parse_destlist};
+use super::directory::walk_directory;
 use super::{
     ARTIFACT, ItemBudget, MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_SIZE, invalid, too_many_entries,
     too_many_items,
@@ -70,13 +73,10 @@ fn open_compound(data: Vec<u8>) -> ForensicResult<OleFile> {
             },
         ));
     }
-    check_directory(&data)?;
+    walk_directory(&mut Cursor::new(&data[..]), data.len() as u64, |_| {
+        ControlFlow::Continue(())
+    })?;
     OleFile::parse(data)
-}
-
-/// Whether `data` is a compound file that can be opened and has a `DestList` stream.
-pub(crate) fn has_dest_list(data: Vec<u8>) -> bool {
-    open_compound(data).is_ok_and(|ole| ole.stream_names().any(|name| name == DEST_LIST))
 }
 
 /// [parse_automatic], and the compound file it read, for its streams.
@@ -285,89 +285,4 @@ impl Streams {
         self.errors.extend(list.error.take());
         Some(list)
     }
-}
-
-/// The most directory entries and storages a file may have before it is opened.
-const MAX_DIRECTORY_ENTRIES: usize = 2 * MAX_JUMPLIST_ENTRIES;
-const MAX_STORAGES: usize = 2;
-
-/// A workaround for `frnsc_ole`: `OleFile::parse` builds the full path of every directory
-/// entry, repeating the names of the storages above it, so nested storages make it use memory
-/// with the square of the file's size. A Jump List has no storage: walk the directory first and
-/// refuse a file with more than a couple. Whatever cannot be walked here, `OleFile::parse`
-/// rejects. Remove this once frnsc-ole is fixed (tracked in the hub's `docs/backlog.md`).
-fn check_directory(data: &[u8]) -> ForensicResult<()> {
-    // Sector numbers from here up are markers, not sectors.
-    const END_OF_CHAIN: u32 = 0xFFFF_FFFE;
-    const LAST_SECTOR: u32 = 0xFFFF_FFF9;
-    let Ok(header) = Header::parse(data) else {
-        return Ok(());
-    };
-    let Some(mut sector) = header.first_directory_sector else {
-        return Ok(());
-    };
-    let size = header.sector_size;
-    let sectors = data.len() / size;
-    let read = |sector: u32| {
-        let start = (sector as usize).checked_add(1)?.checked_mul(size)?;
-        data.get(start..start.checked_add(size)?)
-    };
-    let word = |bytes: &[u8], index: usize| {
-        let bytes = bytes.get(index * 4..)?.first_chunk::<4>()?;
-        Some(u32::from_le_bytes(*bytes))
-    };
-
-    // Where the FAT is: 109 places in the header, then the DIFAT chain.
-    let in_header = data.get(76..512).unwrap_or_default();
-    let mut fat: Vec<u32> = (0..109)
-        .filter_map(|i| word(in_header, i))
-        .filter(|&s| s <= LAST_SECTOR)
-        .collect();
-    let mut next = header.first_difat_sector;
-    for _ in 0..sectors {
-        let Some(difat) = next.and_then(read) else {
-            break;
-        };
-        let links = size / 4 - 1;
-        fat.extend(
-            (0..links)
-                .filter_map(|i| word(difat, i))
-                .filter(|&s| s <= LAST_SECTOR),
-        );
-        next = word(difat, links).filter(|&s| s < END_OF_CHAIN);
-        if fat.len() > sectors {
-            break;
-        }
-    }
-
-    let (mut entries, mut storages) = (0, 0);
-    for _ in 0..sectors {
-        let Some(directory) = read(sector) else {
-            break;
-        };
-        let (records, _) = directory.as_chunks::<128>();
-        entries += records.len();
-        storages += records.iter().filter(|record| record[66] == 1).count();
-        for (count, max) in [(entries, MAX_DIRECTORY_ENTRIES), (storages, MAX_STORAGES)] {
-            if count > max {
-                return Err(ForensicError::limit_exceeded(
-                    ARTIFACT,
-                    LimitExceeded::EntriesPerContainer {
-                        at: count as u64,
-                        max: max as u64,
-                    },
-                ));
-            }
-        }
-        let per_sector = size / 4;
-        let link = fat
-            .get(sector as usize / per_sector)
-            .and_then(|&s| read(s))
-            .and_then(|table| word(table, sector as usize % per_sector));
-        match link {
-            Some(link) if link < END_OF_CHAIN => sector = link,
-            _ => break,
-        }
-    }
-    Ok(())
 }
