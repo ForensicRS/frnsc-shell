@@ -8,8 +8,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use common::*;
 use forensic_rs::inventory::{EntryKind, InventoryEntry, InventoryWriter, MemoryInventory};
 use forensic_rs::prelude::*;
+use forensic_rs::traits::registry::RegValue;
 use forensic_rs::traits::vfs::{DirEntry, VMetadata, VirtualFile};
-use forensic_rs::utils::testing::{InMemoryVirtualFileSystem, assert_records_conform, collect_run};
+use forensic_rs::utils::testing::{
+    InMemoryVirtualFileSystem, TestingRegistry, assert_records_conform, collect_run,
+};
 use frnsc_shell::{LnkParserFactory, MAX_LNK_SIZE};
 
 /// A link to C:\test\a.txt, with nothing else.
@@ -153,13 +156,30 @@ fn catalog() -> Arc<dyn ArtifactCatalog> {
             urls: Cow::Borrowed(&[]),
         }
     }
+    // The patterns ForensicArtifacts gives the two definitions.
     Arc::new(
-        SliceCatalog::new(vec![def(
-            "WindowsUserRecentFiles",
-            &[Cow::Borrowed(
-                r"%%users.appdata%%\Microsoft\Windows\Recent\*.lnk",
-            )],
-        )])
+        SliceCatalog::new(vec![
+            def(
+                "WindowsUserRecentFiles",
+                &[
+                    Cow::Borrowed(r"%%users.appdata%%\Microsoft\Office\Recent\*"),
+                    Cow::Borrowed(r"%%users.appdata%%\Microsoft\Windows\Recent\*"),
+                ],
+            ),
+            def(
+                "WindowsStartupFolders",
+                &[
+                    Cow::Borrowed(
+                        r"%%environ_allusersprofile%%\Microsoft\Windows\Start Menu\Programs\Startup\*",
+                    ),
+                    Cow::Borrowed(r"%%environ_allusersprofile%%\Start Menu\Programs\Startup\*"),
+                    Cow::Borrowed(
+                        r"%%users.appdata%%\Microsoft\Windows\Start Menu\Programs\Startup\*",
+                    ),
+                    Cow::Borrowed(r"%%users.userprofile%%\Start Menu\Programs\Startup\*"),
+                ],
+            ),
+        ])
         .unwrap(),
     )
 }
@@ -396,10 +416,13 @@ fn droid() -> [u8; 16] {
 const CREATED: u64 = 130_000_000_000_000_000;
 const MODIFIED: u64 = 131_000_000_000_000_000;
 
-/// The in-memory filesystem, with file times and a count of the bytes read.
+/// The in-memory filesystem, with file times and counts of what is read.
 struct Fs {
     inner: InMemoryVirtualFileSystem,
     read: Arc<AtomicUsize>,
+    listed: Arc<AtomicUsize>,
+    /// A folder that cannot be listed.
+    unreadable: Option<&'static str>,
 }
 
 impl Fs {
@@ -407,6 +430,8 @@ impl Fs {
         Self {
             inner,
             read: Arc::default(),
+            listed: Arc::default(),
+            unreadable: None,
         }
     }
 
@@ -467,10 +492,150 @@ impl FileSystem for Fs {
         &self,
         path: &FPath,
     ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<DirEntry>> + '_>> {
+        self.listed.fetch_add(1, Ordering::Relaxed);
+        if self.unreadable == Some(path.as_str()) {
+            return Err(ForensicError::other("test", format!("cannot list {path}")));
+        }
         self.inner.read_dir(path)
     }
 
     fn source(&self) -> SourceKind {
         self.inner.source()
     }
+}
+
+/// A registry whose profile list has bob, under C:\Users.
+fn registry() -> TestingRegistry {
+    let nt = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    let mut registry = TestingRegistry::empty();
+    registry.add_value(nt, "SystemRoot", RegValue::new_sz(r"C:\Windows"));
+    registry.add_value(
+        &format!(r"{nt}\ProfileList\S-1-5-21-1-2-3-1001"),
+        "ProfileImagePath",
+        RegValue::new_sz(r"C:\Users\bob"),
+    );
+    registry
+}
+
+#[test]
+fn locations_of_known_profiles_and_of_startup_folders_are_labelled() {
+    let recent = "Users/bob/AppData/Roaming/Microsoft/Windows/Recent/a.lnk";
+    let office = "Users/bob/AppData/Roaming/Microsoft/Office/Recent/o.lnk";
+    let startup = "Users/bob/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/s.lnk";
+    let all = "ProgramData/Microsoft/Windows/Start Menu/Programs/Startup/p.lnk";
+    // Not a profile the registry knows.
+    let other = "Users/eve/AppData/Roaming/Microsoft/Windows/Recent/e.lnk";
+    let fs = memory(&[recent, office, startup, all, other]);
+    let sources = TriageSources::builder()
+        .vfs(Arc::new(fs))
+        .catalog(catalog())
+        .registry(Arc::new(registry()))
+        .build();
+    let items = run_sources(&LnkParserFactory::new(), sources);
+    assert!(errs(&items).is_empty(), "{:?}", errs(&items));
+    let labels: Vec<_> = oks(&items)
+        .iter()
+        .map(|r| {
+            (
+                text(r, ARTIFACT_PATH).unwrap(),
+                text(r, ARTIFACT_DEFINITION),
+            )
+        })
+        .collect();
+    let recent_files = Some("WindowsUserRecentFiles");
+    let startup_folders = Some("WindowsStartupFolders");
+    assert_eq!(
+        labels,
+        [
+            (all, startup_folders),
+            (office, recent_files),
+            (recent, recent_files),
+            (startup, startup_folders),
+            (other, None),
+        ]
+    );
+}
+
+#[test]
+fn labelling_reads_nothing_more() {
+    let files = [
+        "Users/bob/AppData/Roaming/Microsoft/Windows/Recent/a.lnk",
+        "Users/bob/Desktop/b.lnk",
+        "c.lnk",
+    ];
+    let listings = |catalog_: Option<Arc<dyn ArtifactCatalog>>| {
+        let fs = Fs::new(memory(&files));
+        let listed = fs.listed.clone();
+        let mut sources = TriageSources::builder().vfs(Arc::new(fs));
+        if let Some(catalog) = catalog_ {
+            sources = sources.catalog(catalog);
+        }
+        let items = run_sources(&LnkParserFactory::new(), sources.build());
+        assert_eq!(oks(&items).len(), 3);
+        listed.load(Ordering::Relaxed)
+    };
+    assert_eq!(listings(Some(catalog())), listings(None));
+}
+
+#[test]
+fn folders_outside_the_selection_are_not_read() {
+    let mut fs = Fs::new(memory(&["Users/bob/Desktop/b.lnk", "Users/alice/x.lnk"]));
+    fs.unreadable = Some("Users/alice");
+    let sources = TriageSources::builder()
+        .vfs(Arc::new(fs))
+        .catalog(catalog())
+        .build();
+    let parser = LnkParserFactory::new().with_folders([FPathBuf::from("Users/bob")]);
+    let items = run_sources(&parser, sources);
+    assert!(errs(&items).is_empty(), "{:?}", errs(&items));
+    assert_eq!(paths(&items), ["Users/bob/Desktop/b.lnk"]);
+}
+
+#[test]
+fn an_empty_selection_reads_nothing() {
+    let fs = || memory(&["a.lnk", "d/b.lnk"]);
+    let none = LnkParserFactory::new().with_folders([]);
+    assert!(run(&none, fs()).is_empty());
+    let none = LnkParserFactory::new().with_files([]);
+    assert!(run(&none, fs()).is_empty());
+    let one = LnkParserFactory::new()
+        .with_folders([])
+        .with_files([FPathBuf::from("d/b.lnk")]);
+    assert_eq!(paths(&run(&one, fs())), ["d/b.lnk"]);
+}
+
+#[test]
+fn selections_from_the_current_folder() {
+    let fs = || memory(&["a.lnk", "d/b.lnk"]);
+    for written in ["./d", r".\d", "././d/"] {
+        let parser = LnkParserFactory::new().with_folders([FPathBuf::from(written)]);
+        assert_eq!(paths(&run(&parser, fs())), ["d/b.lnk"], "{written}");
+    }
+    for written in [".", "./"] {
+        let parser = LnkParserFactory::new().with_folders([FPathBuf::from(written)]);
+        assert_eq!(
+            paths(&run(&parser, fs())),
+            ["a.lnk", "d/b.lnk"],
+            "{written}"
+        );
+    }
+    let parser = LnkParserFactory::new().with_files([FPathBuf::from("./d/b.lnk")]);
+    assert_eq!(paths(&run(&parser, fs())), ["d/b.lnk"]);
+}
+
+#[test]
+fn overlapping_folders_report_a_problem_once() {
+    let mut fs = Fs::new(memory(&["x/y/a.lnk", "x/y/z/b.lnk"]));
+    fs.unreadable = Some("x/y/z");
+    let parser = LnkParserFactory::new().with_folders(["x", "x/y"].map(FPathBuf::from));
+    let items = run(&parser, fs);
+    assert_eq!(paths(&items), ["x/y/a.lnk"]);
+    assert_eq!(errs(&items).len(), 1, "{items:?}");
+
+    // The walk from the root stops one folder short of the walk from "d".
+    let deep = format!("{}a.lnk", "d/".repeat(40));
+    let parser = LnkParserFactory::new().with_folders([".", "d"].map(FPathBuf::from));
+    let items = run(&parser, memory(&[&deep]));
+    let errors = errs(&items);
+    assert_eq!(errors.len(), 1, "{errors:?}");
 }

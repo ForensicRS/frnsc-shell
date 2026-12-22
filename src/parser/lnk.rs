@@ -35,8 +35,9 @@ pub const FIELDS: &[FieldSpec] = &[
     FieldSpec::optional("lnk.working_dir", FieldType::Text),
     FieldSpec::optional("lnk.icon_location", FieldType::Text),
     FieldSpec::optional("lnk.description", FieldType::Text),
-    // `DRIVE_*` of `GetDriveType`.
+    // The raw `DRIVE_*` number of `GetDriveType`: 2 removable, 3 fixed, 4 remote, 5 CD-ROM.
     FieldSpec::optional("lnk.drive_type", FieldType::U64),
+    // 8 upper-case hex digits.
     FieldSpec::optional("lnk.volume_serial", FieldType::Text),
     FieldSpec::optional("lnk.volume_label", FieldType::Text),
     FieldSpec::optional("lnk.machine_id", FieldType::Text),
@@ -51,7 +52,8 @@ pub const FIELDS: &[FieldSpec] = &[
 /// `@timestamp`: a link does not say when it was made or followed.
 ///
 /// By default every `*.lnk` on the source is read; [`Self::with_folders`] and
-/// [`Self::with_files`] narrow that, and given both, their union is read. A file that can't be
+/// [`Self::with_files`] narrow that, and given both, their union is read. An empty list is a
+/// selection of nothing, not the default. A file that can't be
 /// read is one `Err` item; one read only in part is its record and then an `Err`.
 pub struct LnkParserFactory {
     descriptor: ParserDescriptor,
@@ -81,13 +83,13 @@ impl LnkParserFactory {
 
     /// Reads only the `*.lnk` files under these folders of the evidence, recursively.
     pub fn with_folders(mut self, folders: impl IntoIterator<Item = FPathBuf>) -> Self {
-        self.selection.folders.extend(folders);
+        self.selection.add_folders(folders);
         self
     }
 
     /// Reads these files of the evidence, whatever their names.
     pub fn with_files(mut self, files: impl IntoIterator<Item = FPathBuf>) -> Self {
-        self.selection.files.extend(files);
+        self.selection.add_files(files);
         self
     }
 }
