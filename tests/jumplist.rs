@@ -781,6 +781,45 @@ fn a_header_inside_a_carved_link_does_not_cut_it() {
     assert_eq!(list.errors.len(), 1, "{:?}", list.errors);
 }
 
+/// A link whose name holds a link header, then `-enc EVIL`.
+fn probe() -> Vec<u8> {
+    let probe = LinkBuilder {
+        unicode: false,
+        name: Some("L\0\0\0\u{1}\u{14}\u{2}\0\0\0\0\0\u{c0}\0\0\0\0\0\0F"),
+        arguments: Some("-enc EVIL"),
+        ..Default::default()
+    };
+    probe.build()
+}
+
+fn has_arguments(list: &CustomDestinations) -> bool {
+    let arguments = |e: &CustomEntry| e.link.strings.arguments.as_deref() == Some("-enc EVIL");
+    list.entries.iter().any(arguments)
+}
+
+#[test]
+fn a_carved_link_with_no_end_keeps_what_follows_a_header_inside_it() {
+    let mut cut = probe();
+    cut.truncate(cut.len() - 4); // no terminal block
+    let mut data = custom(&[tasks_category(&[cut])]);
+    data[12] = 9;
+    let list = parse_custom(&data).unwrap();
+    assert!(has_arguments(&list), "{list:?}");
+    assert!(!list.entries[0].link.errors.is_empty());
+}
+
+#[test]
+fn links_with_no_end_before_a_probe_do_not_spend_its_re_read() {
+    let mut decoy = link("");
+    decoy.truncate(0x4C);
+    decoy[20..24].fill(0); // no flags
+    decoy.extend([0xFF; 4]);
+    let mut data = [2u32, 1, 0].map(u32::to_le_bytes).concat();
+    data.extend([decoy.clone(), decoy, probe()].concat());
+    let list = parse_custom(&data).unwrap();
+    assert!(has_arguments(&list), "{list:?}");
+}
+
 /// Links that keep many shell items, or many errors, for their size.
 fn dense_links() -> [Vec<u8>; 2] {
     let items = LinkBuilder {

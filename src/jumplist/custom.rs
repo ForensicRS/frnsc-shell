@@ -89,7 +89,7 @@ pub fn parse_custom(data: &[u8]) -> ForensicResult<CustomDestinations> {
         cut_names: 0,
         bad_names: 0,
         items: ItemBudget::default(),
-        rereads_left: data.len(),
+        rereads_left: data.len() + MAX_JUMPLIST_SIZE,
         list: CustomDestinations {
             categories: Vec::new(),
             entries: Vec::new(),
@@ -159,8 +159,9 @@ struct Walk<'d> {
     cut_names: usize,
     bad_names: usize,
     items: ItemBudget,
-    /// The bytes left for reading carved links again, past the next header. Keeps the time
-    /// and memory of the search linear in the file.
+    /// The bytes left for reading carved links again, past the next header: the file's size
+    /// plus [MAX_JUMPLIST_SIZE], so that a few links with no end cannot spend it in a small
+    /// file, while the time and memory of the search stay bounded.
     rereads_left: usize,
     list: CustomDestinations,
 }
@@ -256,7 +257,8 @@ impl<'d> Walk<'d> {
 
     /// Reads the links found by their signature from `from` on. Each is first read only up to
     /// the next signature, so that links do not share bytes; one with no end there is read
-    /// again in full, as the signature may be part of it, while the re-read budget lasts.
+    /// again in full, as the signature may be part of it, while the re-read budget lasts. The
+    /// full read is kept if it reaches an end or gets further.
     fn carve(&mut self, from: usize) {
         let (mut unreadable, mut cut) = (0, 0);
         let mut next = find_header(self.data, from);
@@ -273,8 +275,13 @@ impl<'d> Walk<'d> {
             let ended = link.as_ref().is_ok_and(ShellLink::is_terminated);
             if bounded.is_some() && !ended {
                 match self.reread(window) {
-                    Some(Some(whole)) => link = Ok(whole),
-                    Some(None) => {}
+                    Some(Some(whole))
+                        if whole.is_terminated()
+                            || link.as_ref().map_or(true, |link| whole.size > link.size) =>
+                    {
+                        link = Ok(whole);
+                    }
+                    Some(_) => {}
                     None => cut += 1,
                 }
             }
@@ -303,8 +310,8 @@ impl<'d> Walk<'d> {
         }
     }
 
-    /// The link at the start of `window`, if it has an end there. `None` when the budget is
-    /// spent and it was not tried.
+    /// The link at the start of `window`, if there is one. `None` when the budget is spent and
+    /// it was not tried.
     fn reread(&mut self, window: &[u8]) -> Option<Option<ShellLink>> {
         if self.rereads_left == 0 {
             return None;
@@ -318,7 +325,7 @@ impl<'d> Walk<'d> {
             }
         };
         self.rereads_left = self.rereads_left.saturating_sub(cost);
-        Some(link.filter(ShellLink::is_terminated))
+        Some(link)
     }
 
     fn take(&mut self, size: usize, what: &str) -> Result<&'d [u8], Stop> {
