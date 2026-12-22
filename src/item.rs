@@ -401,7 +401,7 @@ fn find_signature(data: &[u8], signature: u32) -> Option<usize> {
 }
 
 /// The GUID at `at`, in registry form without braces.
-fn guid_at(item: &[u8], at: usize) -> ForensicResult<String> {
+pub(crate) fn guid_at(item: &[u8], at: usize) -> ForensicResult<String> {
     let mut r = ByteReader::new(item);
     r.skip(at)?;
     let d1 = r.read_u32_le()?;

@@ -2,27 +2,27 @@
 //! flags announce, in order. A valid header is required; past it, a broken structure keeps
 //! what was read and is reported in [ShellLink::errors].
 
+mod extra;
 mod header;
 mod linkinfo;
 mod strings;
+mod target;
 
 use forensic_rs::prelude::*;
 
 use crate::idlist::{IdList, parse_id_list};
 
+pub use extra::{ExtraData, MAX_EXTRA_BLOCKS, Tracker};
 pub use header::{LinkHeader, is_link_header};
 pub use linkinfo::LinkInfo;
 pub use strings::StringData;
+pub use target::{LnkAnomaly, PathSource, has_trailing_data};
 
 /// The largest link read.
 pub const MAX_LNK_SIZE: usize = 16 * 1024 * 1024;
 
 const HAS_LINK_TARGET_ID_LIST: u32 = 0x01;
 const HAS_LINK_INFO: u32 = 0x02;
-
-/// The extra data blocks after the strings. Not read yet.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ExtraData {}
 
 /// One decoded shell link.
 #[derive(Debug)]
@@ -33,8 +33,11 @@ pub struct ShellLink {
     pub link_info: Option<LinkInfo>,
     pub strings: StringData,
     pub extra: ExtraData,
-    /// Bytes the link used, from its first byte.
+    /// Bytes the link used, from its first byte: up to the end of the terminal block, or of
+    /// the last complete structure of a damaged link.
     pub size: usize,
+    /// Whether the terminal block was reached, so that `size` is where the link ends.
+    terminated: bool,
     /// What could not be read: empty for a sound link.
     pub errors: Vec<ForensicError>,
 }
@@ -59,6 +62,7 @@ pub fn parse_link(data: &[u8]) -> ForensicResult<ShellLink> {
         extra: ExtraData::default(),
         size: header::HEADER_SIZE,
         errors: Vec::new(),
+        terminated: false,
     };
     // Where a structure is cut, the ones after it cannot be found.
     if let Err(error) = read_structures(data, &mut link) {
@@ -89,7 +93,10 @@ fn read_structures(data: &[u8], link: &mut ShellLink) -> ForensicResult<()> {
         }
         link.size += size;
     }
-    strings::parse(data, flags, &mut link.size, &mut link.strings)
+    strings::parse(data, flags, &mut link.size, &mut link.strings)?;
+    extra::parse(data, &mut link.size, &mut link.extra, &mut link.errors)?;
+    link.terminated = true;
+    Ok(())
 }
 
 fn read_id_list(data: &[u8], link: &mut ShellLink) -> ForensicResult<()> {

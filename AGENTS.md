@@ -17,7 +17,8 @@ Apply the `forensic-rs-tool-review` skill (copied into `.claude/skills/`) to eve
 
 - `src/item.rs`: `ShellItem` and friends, `parse_shell_item`, known folders, FAT times.
 - `src/idlist.rs`: `parse_id_list` (ITEMIDLIST walk) and `push_segment` (path joining).
-- `src/lnk/`: `parse_link` and `ShellLink`: `header.rs`, `linkinfo.rs`, `strings.rs`.
+- `src/lnk/`: `parse_link` and `ShellLink`: `header.rs`, `linkinfo.rs`, `strings.rs`,
+  `extra.rs` (extra data blocks), `target.rs` (target choice, anomalies).
 
 ## Error handling
 

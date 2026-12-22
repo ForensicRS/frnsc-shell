@@ -2,7 +2,10 @@ mod common;
 
 use common::*;
 use forensic_rs::prelude::*;
-use frnsc_shell::{LinkInfo, MAX_LNK_SIZE, ShellLink, is_link_header, parse_link};
+use frnsc_shell::{
+    LinkInfo, LnkAnomaly, MAX_EXTRA_BLOCKS, MAX_LNK_SIZE, PathSource, ShellLink, Tracker,
+    has_trailing_data, is_link_header, parse_link,
+};
 
 /// 2008-09-12 20:27:17 UTC as a FILETIME.
 const SEPTEMBER_2008: u64 = (1_221_251_237 + 11_644_473_600) * 10_000_000;
@@ -97,7 +100,7 @@ fn absent_structures_are_absent() {
     assert!(link.id_list.is_none() && link.link_info.is_none());
     assert_eq!(link.strings, Default::default());
     assert!(link.errors.is_empty());
-    assert_eq!(link.size, 0x4C);
+    assert_eq!(link.size, 0x4C + 4);
 }
 
 #[test]
@@ -455,4 +458,366 @@ fn a_linkinfo_size_that_cannot_be_skipped_stops_the_walk() {
         assert_eq!(link.strings.name, None, "size {size}");
         assert!(link.size <= data.len());
     }
+}
+
+const ENVIRONMENT: u32 = 0xA000_0001;
+const CONSOLE: u32 = 0xA000_0002;
+const DARWIN: u32 = 0xA000_0006;
+const ICON_ENVIRONMENT: u32 = 0xA000_0007;
+const SHIM: u32 = 0xA000_0008;
+const KNOWN_FOLDER: u32 = 0xA000_000B;
+
+fn with_extra(extra: Vec<Vec<u8>>) -> ShellLink {
+    let data = LinkBuilder {
+        extra,
+        ..Default::default()
+    }
+    .build();
+    parse_link(&data).unwrap()
+}
+
+/// A GUID, as stored, of the given version with the node `00 11 22 33 44 55`.
+fn guid(version: u8, first: u8) -> [u8; 16] {
+    [
+        first,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        version << 4,
+        0x80,
+        0,
+        0x00,
+        0x11,
+        0x22,
+        0x33,
+        0x44,
+        0x55,
+    ]
+}
+
+fn tracked(file: [u8; 16]) -> Tracker {
+    let link = with_extra(vec![tracker(
+        "desktop-1",
+        [guid(4, 1), file, guid(4, 1), file],
+    )]);
+    assert!(link.errors.is_empty(), "{:?}", link.errors);
+    link.extra.tracker.unwrap()
+}
+
+#[test]
+fn tracker_and_mac() {
+    let read = tracked(guid(1, 2));
+    assert_eq!(read.machine_id, "desktop-1");
+    assert_eq!(read.droid_volume, "00000001-0000-4000-8000-001122334455");
+    assert_eq!(read.droid_file, "00000002-0000-1000-8000-001122334455");
+    assert_eq!(read.birth_volume, read.droid_volume);
+    assert_eq!(read.birth_file, read.droid_file);
+    assert_eq!(read.mac_address().as_deref(), Some("00:11:22:33:44:55"));
+    assert_eq!(tracked(guid(4, 2)).mac_address(), None);
+
+    // A random node has the multicast bit: it is no card's address.
+    let mut random = guid(1, 2);
+    random[10] = 0x01;
+    assert_eq!(tracked(random).mac_address(), None);
+    // Version 1 is only defined for the RFC 4122 variant.
+    let mut variant = guid(1, 2);
+    variant[8] = 0xC0;
+    assert_eq!(tracked(variant).mac_address(), None);
+}
+
+#[test]
+fn environment_darwin_known_folder_and_unknown_blocks() {
+    // {374DE290-123F-4565-9164-39C4925E467B}
+    let mut known = vec![
+        0x90, 0xE2, 0x4D, 0x37, 0x3F, 0x12, 0x65, 0x45, 0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46,
+        0x7B,
+    ];
+    known.extend_from_slice(&0x14u32.to_le_bytes());
+    let data = LinkBuilder {
+        extra: vec![
+            string_block(ENVIRONMENT, r"%windir%\?", r"%windir%\ё.exe"),
+            string_block(ICON_ENVIRONMENT, r"%windir%\icon.dll", ""),
+            string_block(DARWIN, "ansi", "product"),
+            block(KNOWN_FOLDER, &known),
+            block(SHIM, &[0; 0x80]),
+            block(CONSOLE, &[0; 0xC4]),
+        ],
+        ..Default::default()
+    }
+    .build();
+    let link = parse_link(&data).unwrap();
+    assert!(link.errors.is_empty(), "{:?}", link.errors);
+    assert_eq!(link.size, data.len());
+    let extra = link.extra;
+    assert_eq!(extra.environment.as_deref(), Some(r"%windir%\ё.exe"));
+    assert_eq!(
+        extra.icon_environment.as_deref(),
+        Some(r"%windir%\icon.dll")
+    );
+    assert_eq!(extra.darwin.as_deref(), Some("product"));
+    assert_eq!(
+        extra.known_folder.as_deref(),
+        Some("374DE290-123F-4565-9164-39C4925E467B")
+    );
+    assert_eq!(extra.other, [(SHIM, 0x88), (CONSOLE, 0xCC)]);
+    assert_eq!(extra.tracker, None);
+}
+
+#[test]
+fn undersized_and_oversized_blocks_are_reported_and_the_walk_goes_on() {
+    let after = string_block(DARWIN, "after", "after");
+    for (signature, minimum) in [
+        (ENVIRONMENT, 0x314),
+        (CONSOLE, 0xCC),
+        (0xA000_0003, 0x60),
+        (0xA000_0004, 0x0C),
+        (0xA000_0005, 0x10),
+        (ICON_ENVIRONMENT, 0x314),
+        (SHIM, 0x88),
+        (0xA000_0009, 0x0C),
+        (KNOWN_FOLDER, 0x1C),
+        (0xA000_000C, 0x0A),
+    ] {
+        let short = block(signature, &vec![b'A'; minimum - 9]);
+        let link = with_extra(vec![short, after.clone()]);
+        assert_eq!(link.errors.len(), 1, "{signature:#x}: {:?}", link.errors);
+        assert_eq!(
+            link.extra.darwin.as_deref(),
+            Some("after"),
+            "{signature:#x}"
+        );
+        let extra = link.extra;
+        assert!(extra.environment.is_none() && extra.icon_environment.is_none());
+        assert!(extra.tracker.is_none() && extra.known_folder.is_none());
+    }
+    // A fixed-size block with room to spare: read, but the surplus is reported.
+    let mut long = string_block(ENVIRONMENT, "a", "b");
+    long.extend_from_slice(b"hidden");
+    let size = long.len() as u32;
+    long[..4].copy_from_slice(&size.to_le_bytes());
+    let link = with_extra(vec![long]);
+    assert_eq!(link.errors.len(), 1, "{:?}", link.errors);
+    assert_eq!(link.extra.environment.as_deref(), Some("b"));
+}
+
+#[test]
+fn damaged_tracker_fields_and_repeated_blocks_are_reported() {
+    let droids = [guid(1, 1); 4];
+    for at in [8, 12] {
+        let mut bad = tracker("host", droids);
+        bad[at] = 1;
+        let link = with_extra(vec![bad]);
+        assert_eq!(link.errors.len(), 1, "{:?}", link.errors);
+    }
+    // No NUL in the fixed field: the bytes are what is stored.
+    let link = with_extra(vec![tracker("0123456789abcdef", droids)]);
+    assert_eq!(link.errors.len(), 1, "{:?}", link.errors);
+    assert_eq!(link.extra.tracker.unwrap().machine_id, "0123456789abcdef");
+    let link = with_extra(vec![block(ENVIRONMENT, &[b'A'; 780])]);
+    assert_eq!(link.errors.len(), 2, "{:?}", link.errors);
+
+    let link = with_extra(vec![tracker("first", droids), tracker("second", droids)]);
+    assert_eq!(link.errors.len(), 1, "{:?}", link.errors);
+    assert_eq!(link.extra.tracker.unwrap().machine_id, "first");
+    assert_eq!(link.extra.other, [(0xA000_0003, 0x60)]);
+}
+
+#[test]
+fn cut_blocks_and_a_missing_terminal_are_reported() {
+    let base = LinkBuilder::default().build();
+    let start = base.len() - 4;
+    let darwin = string_block(DARWIN, "a", "b");
+    // No terminal block at all, and a block cut short.
+    for tail in [&[][..], &[0, 0], &darwin[..100], &darwin] {
+        let data = [&base[..start], tail].concat();
+        let link = parse_link(&data).unwrap();
+        assert_eq!(link.errors.len(), 1, "{} bytes", tail.len());
+        assert!(link.size <= data.len());
+        assert!(!has_trailing_data(&link, &data));
+    }
+    // A size that cannot hold a signature.
+    for size in [4u32, 7, u32::MAX] {
+        let data = [&base[..start], &size.to_le_bytes(), &[0; 12]].concat();
+        let link = parse_link(&data).unwrap();
+        assert_eq!(link.errors.len(), 1, "size {size}");
+        assert_eq!(link.size, start);
+        assert!(link.extra.other.is_empty());
+    }
+}
+
+#[test]
+fn trailing_data() {
+    let data = full().build();
+    let link = parse_link(&data).unwrap();
+    assert!(!has_trailing_data(&link, &data));
+    // Any size below 4 ends the extra data.
+    for terminal in 0..4u8 {
+        let mut data = data.clone();
+        let at = data.len() - 4;
+        data[at] = terminal;
+        data.push(0);
+        let link = parse_link(&data).unwrap();
+        assert!(link.errors.is_empty(), "{:?}", link.errors);
+        assert_eq!(link.size, data.len() - 1);
+        assert!(has_trailing_data(&link, &data));
+        assert!(!link.anomalies().contains(&LnkAnomaly::TrailingData));
+    }
+}
+
+#[test]
+fn block_cap() {
+    let link = with_extra(vec![block(SHIM, &[0; 0x80]); MAX_EXTRA_BLOCKS]);
+    assert!(link.errors.is_empty(), "{:?}", link.errors);
+    let link = with_extra(vec![block(SHIM, &[0; 0x80]); 300]);
+    assert_eq!(link.errors.len(), 1, "{:?}", link.errors);
+    assert!(link.errors[0].limit().is_some());
+    assert!(link.errors[0].to_string().contains("256"));
+    assert_eq!(link.extra.other.len(), MAX_EXTRA_BLOCKS);
+}
+
+#[test]
+fn target_order() {
+    let mut info = LinkInfoBuilder {
+        volume: Some(volume_id(3, 1, "", false)),
+        local_base_path: Some(r"C:\dir\"),
+        network: Some(network_link(r"\\srv\share", None, None)),
+        suffix: r"\a.txt",
+        ..Default::default()
+    };
+    let mut builder = LinkBuilder {
+        id_list: Some(vec![my_computer(), volume(r"C:\"), file_item("b", "b")]),
+        relative_path: Some(r".\rel.txt"),
+        extra: vec![string_block(ENVIRONMENT, "env", "env")],
+        ..Default::default()
+    };
+    let target = |builder: &LinkBuilder, info: &LinkInfoBuilder| {
+        let data = LinkBuilder {
+            link_info: Some(info.build()),
+            id_list: builder.id_list.clone(),
+            extra: builder.extra.clone(),
+            relative_path: builder.relative_path,
+            ..Default::default()
+        }
+        .build();
+        parse_link(&data).unwrap().target()
+    };
+    let is = |path: &str, source| Some((path.to_string(), source));
+
+    assert_eq!(
+        target(&builder, &info),
+        is(r"C:\dir\a.txt", PathSource::LocalPath)
+    );
+    info.local_base_path = None;
+    info.volume = None;
+    assert_eq!(
+        target(&builder, &info),
+        is(r"\\srv\share\a.txt", PathSource::NetworkPath)
+    );
+    info.network = None;
+    assert_eq!(target(&builder, &info), is(r"C:\b", PathSource::IdList));
+    builder.id_list = None;
+    assert_eq!(target(&builder, &info), is("env", PathSource::Environment));
+    builder.extra.clear();
+    assert_eq!(
+        target(&builder, &info),
+        is(r".\rel.txt", PathSource::RelativePath)
+    );
+    builder.relative_path = None;
+    assert_eq!(target(&builder, &info), None);
+}
+
+fn anomalies(local: &'static str, items: Vec<Vec<u8>>) -> Vec<LnkAnomaly> {
+    let data = LinkBuilder {
+        id_list: Some(items),
+        link_info: Some(
+            LinkInfoBuilder {
+                local_base_path: Some(local),
+                ..link_info()
+            }
+            .build(),
+        ),
+        ..Default::default()
+    }
+    .build();
+    parse_link(&data).unwrap().anomalies()
+}
+
+#[test]
+fn target_mismatch_compares_long_and_short_names() {
+    let items = || vec![volume(r"C:\"), file_item("PLANS~1.ZIP", "Plans.zip")];
+    for same in [r"C:\x\PLANS~1.ZIP", r"C:\x\plans.ZIP", r"C:\x\Plans.zip\"] {
+        assert_eq!(anomalies(same, items()), [], "{same}");
+    }
+    assert_eq!(
+        anomalies(r"C:\x\other.exe", items()),
+        [LnkAnomaly::TargetMismatch]
+    );
+    // Nothing to compare when the last item is not a file entry, or the list is cut.
+    assert_eq!(anomalies(r"C:\x\other.exe", vec![volume(r"C:\")]), []);
+    let mut cut = items();
+    cut.push(vec![200, 0, 0x31]);
+    assert_eq!(anomalies(r"C:\x\other.exe", cut), []);
+}
+
+#[test]
+fn padded_arguments() {
+    for (pad, count, found) in [(" ", 32, true), ("\n", 32, true), (" ", 31, false)] {
+        let data = LinkBuilder {
+            arguments: Some(format!("/c{}calc", pad.repeat(count)).leak()),
+            ..Default::default()
+        }
+        .build();
+        let found = found.then_some(LnkAnomaly::ArgumentsPadded);
+        let read = parse_link(&data).unwrap().anomalies();
+        assert_eq!(read, Vec::from_iter(found), "{pad:?} x {count}");
+    }
+}
+
+#[test]
+fn droid_changed() {
+    let same = guid(1, 1);
+    for at in 0..4 {
+        let mut droids = [same; 4];
+        droids[at] = guid(1, 9);
+        let link = with_extra(vec![tracker("host", droids)]);
+        assert_eq!(link.anomalies(), [LnkAnomaly::DroidChanged], "{at}");
+    }
+    assert_eq!(with_extra(vec![tracker("host", [same; 4])]).anomalies(), []);
+}
+
+#[test]
+fn names_of_sources_and_anomalies() {
+    use LnkAnomaly::*;
+    use PathSource::*;
+    assert_eq!(
+        [
+            LocalPath,
+            NetworkPath,
+            IdList,
+            Environment,
+            RelativePath,
+            DestList
+        ]
+        .map(|s| s.as_str()),
+        [
+            "local_path",
+            "network_path",
+            "idlist",
+            "environment",
+            "relative_path",
+            "destlist"
+        ]
+    );
+    assert_eq!(
+        [TrailingData, TargetMismatch, ArgumentsPadded, DroidChanged].map(|a| a.as_str()),
+        [
+            "trailing_data",
+            "target_mismatch",
+            "arguments_padded",
+            "droid_changed"
+        ]
+    );
 }

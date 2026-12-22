@@ -213,6 +213,8 @@ pub struct LinkBuilder {
     pub working_dir: Option<&'static str>,
     pub arguments: Option<&'static str>,
     pub icon_location: Option<&'static str>,
+    /// Extra data blocks, written before the terminal block.
+    pub extra: Vec<Vec<u8>>,
 }
 
 impl Default for LinkBuilder {
@@ -232,6 +234,7 @@ impl Default for LinkBuilder {
             working_dir: None,
             arguments: None,
             icon_location: None,
+            extra: Vec::new(),
         }
     }
 }
@@ -284,6 +287,35 @@ impl LinkBuilder {
                 link.extend_from_slice(&latin1z(string)[..count]);
             }
         }
+        link.extend(self.extra.concat());
+        link.extend_from_slice(&[0; 4]); // TerminalBlock
         link
     }
+}
+
+/// An extra data block: its size, signature and body.
+pub fn block(signature: u32, body: &[u8]) -> Vec<u8> {
+    let mut block = (body.len() as u32 + 8).to_le_bytes().to_vec();
+    block.extend_from_slice(&signature.to_le_bytes());
+    block.extend_from_slice(body);
+    block
+}
+
+/// The 260-byte and 520-byte strings of the environment, icon environment and Darwin blocks.
+pub fn string_block(signature: u32, ansi: &str, unicode: &str) -> Vec<u8> {
+    let mut body = latin1z(ansi);
+    body.resize(260, 0);
+    body.extend(utf16z(unicode));
+    body.resize(780, 0);
+    block(signature, &body)
+}
+
+/// A `TrackerDataBlock` with the droid and birth droid, each a volume and a file GUID.
+pub fn tracker(machine: &str, droids: [[u8; 16]; 4]) -> Vec<u8> {
+    let mut body = 0x58u32.to_le_bytes().to_vec();
+    body.extend_from_slice(&[0; 4]); // Version
+    body.extend_from_slice(machine.as_bytes());
+    body.resize(24, 0);
+    body.extend(droids.concat());
+    block(0xA000_0003, &body)
 }
