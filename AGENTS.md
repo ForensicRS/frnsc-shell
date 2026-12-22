@@ -19,6 +19,8 @@ Apply the `forensic-rs-tool-review` skill (copied into `.claude/skills/`) to eve
 - `src/idlist.rs`: `parse_id_list` (ITEMIDLIST walk) and `push_segment` (path joining).
 - `src/lnk/`: `parse_link` and `ShellLink`: `header.rs`, `linkinfo.rs`, `strings.rs`,
   `extra.rs` (extra data blocks), `target.rs` (target choice, anomalies).
+- `src/jumplist/`: `destlist.rs` (the `DestList` stream), `automatic.rs`
+  (`*.automaticDestinations-ms`, over `frnsc_ole::OleFile`).
 - `src/parser/`: `find.rs` (which files a parser reads), `record.rs` (shared record fields),
   `lnk.rs` (`windows.lnk`).
 

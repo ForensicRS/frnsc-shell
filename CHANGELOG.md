@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   block are reported.
 - `ShellLink::target` (and which source it came from, `PathSource`), `ShellLink::anomalies`
   (`LnkAnomaly`) and `has_trailing_data`.
+- Automatic destinations Jump Lists: `parse_destlist` (`DestList` versions 1, 3 and 4) and
+  `parse_automatic` (at most `MAX_JUMPLIST_SIZE` = 64 MiB and `MAX_JUMPLIST_ENTRIES` = 100,000
+  entries), which pairs each entry with its link and keeps links that have no entry. Unreadable,
+  oddly named or repeated streams and entry numbers, and streams that share sectors, are reported.
+  A compound file with more than 16 storages is refused.
 - `windows.lnk` parser (`LnkParserFactory`, fields `LNK_FIELDS`): one record per `.lnk` on the
   source, or under the folders (`with_folders`) and in the files (`with_files`) given. Files at
   the locations of `WindowsUserRecentFiles` and `WindowsStartupFolders` are labelled with them.

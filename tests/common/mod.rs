@@ -319,3 +319,186 @@ pub fn tracker(machine: &str, droids: [[u8; 16]; 4]) -> Vec<u8> {
     body.extend(droids.concat());
     block(0xA000_0003, &body)
 }
+
+/// A minimal compound file: 512-byte sectors, FAT, mini-FAT and a directory whose streams are
+/// chained as right siblings of the root's child. Streams under 4096 bytes are mini streams.
+pub fn cfb(streams: &[(&str, &[u8])]) -> Vec<u8> {
+    const END: u32 = 0xFFFF_FFFE;
+    const NONE: u32 = 0xFFFF_FFFF;
+    let mut mini = Vec::new();
+    let mut mini_fat: Vec<u32> = Vec::new();
+    let mut starts = vec![END; streams.len()];
+    for (i, (_, data)) in streams.iter().enumerate() {
+        if data.is_empty() || data.len() >= 4096 {
+            continue;
+        }
+        let first = mini_fat.len() as u32;
+        let count = data.len().div_ceil(64) as u32;
+        starts[i] = first;
+        mini_fat.extend((1..count).map(|n| first + n).chain([END]));
+        mini.extend_from_slice(data);
+        mini.resize(mini_fat.len() * 64, 0);
+    }
+    let dir_sectors = (streams.len() + 1).div_ceil(4);
+    let mini_fat_sectors = mini_fat.len().div_ceil(128);
+    let mini_sectors = mini.len().div_ceil(512);
+    let big: usize = streams
+        .iter()
+        .filter(|(_, data)| data.len() >= 4096)
+        .map(|(_, data)| data.len().div_ceil(512))
+        .sum();
+    let rest = dir_sectors + mini_fat_sectors + mini_sectors + big;
+    let mut fat_sectors = 1;
+    while fat_sectors * 128 < rest + fat_sectors {
+        fat_sectors += 1;
+    }
+    assert!(fat_sectors <= 109, "the builder writes no DIFAT sectors");
+
+    let mut fat: Vec<u32> = vec![0xFFFF_FFFD; fat_sectors];
+    let mut sectors = Vec::new();
+    let mut chain = |fat: &mut Vec<u32>, data: &[u8]| -> u32 {
+        if data.is_empty() {
+            return END;
+        }
+        let first = fat.len() as u32;
+        let count = data.len().div_ceil(512) as u32;
+        fat.extend((1..count).map(|n| first + n).chain([END]));
+        sectors.extend_from_slice(data);
+        sectors.resize((fat.len() - fat_sectors) * 512, 0);
+        first
+    };
+    // The directory comes first, so that its place is known before the streams'.
+    let dir_start = chain(&mut fat, &vec![0; dir_sectors * 512]);
+    let mini_fat_bytes: Vec<u8> = mini_fat.iter().flat_map(|n| n.to_le_bytes()).collect();
+    let mut padded = mini_fat_bytes;
+    padded.resize(mini_fat_sectors * 512, 0xFF);
+    let mini_fat_start = chain(&mut fat, &padded);
+    let mini_start = chain(&mut fat, &mini);
+    for (i, (_, data)) in streams.iter().enumerate() {
+        if data.len() >= 4096 {
+            starts[i] = chain(&mut fat, data);
+        }
+    }
+
+    let entry = |name: &str, kind: u8, right: u32, child: u32, start: u32, size: usize| {
+        let mut e = utf16z(name);
+        let name_len = e.len() as u16;
+        e.resize(128, 0);
+        e[64..66].copy_from_slice(&name_len.to_le_bytes());
+        e[66] = kind;
+        e[68..72].copy_from_slice(&NONE.to_le_bytes());
+        e[72..76].copy_from_slice(&right.to_le_bytes());
+        e[76..80].copy_from_slice(&child.to_le_bytes());
+        e[116..120].copy_from_slice(&start.to_le_bytes());
+        e[120..128].copy_from_slice(&(size as u64).to_le_bytes());
+        e
+    };
+    let child = if streams.is_empty() { NONE } else { 1 };
+    let mut directory = entry("Root Entry", 5, NONE, child, mini_start, mini.len());
+    for (i, (name, data)) in streams.iter().enumerate() {
+        let right = if i + 1 < streams.len() {
+            i as u32 + 2
+        } else {
+            NONE
+        };
+        directory.extend(entry(name, 2, right, NONE, starts[i], data.len()));
+    }
+    sectors[..directory.len()].copy_from_slice(&directory);
+
+    let mut header = vec![0u8; 512];
+    header[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+    for (at, value) in [(26, 3u16), (28, 0xFFFE), (30, 9), (32, 6)] {
+        header[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    let first_mini_fat = if mini_fat_sectors == 0 {
+        END
+    } else {
+        mini_fat_start
+    };
+    for (at, value) in [
+        (44, fat_sectors as u32),
+        (48, dir_start),
+        (56, 4096),
+        (60, first_mini_fat),
+        (64, mini_fat_sectors as u32),
+        (68, END),
+    ] {
+        header[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    for i in 0..109u32 {
+        let at = 76 + i as usize * 4;
+        let value = if (i as usize) < fat_sectors { i } else { NONE };
+        header[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    fat.resize(fat_sectors * 128, NONE);
+    header.extend(fat.iter().flat_map(|n| n.to_le_bytes()));
+    header.extend(sectors);
+    header
+}
+
+/// Where the directory entry of `name` starts in a file built by [cfb].
+pub fn dir_entry(file: &[u8], name: &str) -> usize {
+    let name = utf16z(name);
+    let len = (name.len() as u16).to_le_bytes();
+    (512..file.len())
+        .step_by(128)
+        .find(|&at| file[at..].starts_with(&name) && file[at + 64..at + 66] == len)
+        .expect("no such directory entry")
+}
+
+/// One DestList entry to build.
+pub struct Dest {
+    pub entry_number: u32,
+    pub last_access: u64,
+    pub pin: u32,
+    pub access_count: u32,
+    pub hostname: &'static str,
+    /// Droid volume and file, then birth droid volume and file.
+    pub droids: [[u8; 16]; 4],
+    pub path: &'static str,
+}
+
+impl Default for Dest {
+    fn default() -> Self {
+        Self {
+            entry_number: 1,
+            last_access: 0,
+            pin: 0xFFFF_FFFF,
+            access_count: 0,
+            hostname: "host",
+            droids: [[0; 16]; 4],
+            path: r"C:\a.txt",
+        }
+    }
+}
+
+/// A DestList stream of `version` 1, or of the later layout.
+pub fn destlist(version: u32, entries: &[Dest]) -> Vec<u8> {
+    let mut data = vec![0; 32];
+    data[..4].copy_from_slice(&version.to_le_bytes());
+    data[4..8].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+    for dest in entries {
+        let mut e = vec![0; 8];
+        e.extend(dest.droids.concat());
+        let mut host = dest.hostname.as_bytes().to_vec();
+        host.resize(16, 0);
+        e.extend(host);
+        e.extend(dest.entry_number.to_le_bytes());
+        e.extend([0; 8]);
+        e.extend(dest.last_access.to_le_bytes());
+        e.extend(dest.pin.to_le_bytes());
+        if version != 1 {
+            e.extend([0; 4]);
+            e.extend(dest.access_count.to_le_bytes());
+            e.extend([0; 8]);
+        }
+        let units: Vec<u16> = dest.path.encode_utf16().collect();
+        e.extend((units.len() as u16).to_le_bytes());
+        e.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+        if version != 1 {
+            e.extend([0; 4]);
+        }
+        data.extend(e);
+    }
+    data
+}
