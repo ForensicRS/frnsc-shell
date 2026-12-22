@@ -30,12 +30,14 @@ impl Counts {
     }
 }
 
-/// The message without what differs from file to file: its path and its numbers.
+/// The message without what differs from file to file or is the evidence's own text: its path,
+/// what it quotes (stream names) and its numbers.
 fn message(error: &ForensicError) -> String {
     let mut text = error.to_string();
     if let Some(path) = error.path() {
         text = text.replace(path.as_str(), "<path>");
     }
+    let text = mask_quoted(mask_quoted(text, '\''), '"');
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -45,6 +47,23 @@ fn message(error: &ForensicError) -> String {
         }
     }
     out
+}
+
+/// Everything from the first `quote` to the last one as one mask: a quoted name may hold quotes.
+fn mask_quoted(text: String, quote: char) -> String {
+    match (text.find(quote), text.rfind(quote)) {
+        (Some(first), Some(last)) if first < last => {
+            format!("{}<quoted>{}", &text[..first], &text[last + 1..])
+        }
+        _ => text,
+    }
+}
+
+#[test]
+fn quoted_text_is_masked() {
+    let error = ForensicError::invalid_format("JumpList", "stream 'a'b 7': 12 bytes".to_string());
+    let text = message(&error);
+    assert!(text.ends_with("stream <quoted>: N bytes"), "{text}");
 }
 
 fn run(root: &Path, parser: &dyn ArtifactParserFactory, paths: bool) {

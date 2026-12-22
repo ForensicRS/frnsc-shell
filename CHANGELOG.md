@@ -67,8 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The empty known category with identifier `0xFFFFFFFF`, which Windows writes into some custom
-  destinations lists, is no longer reported as a category of unknown kind.
+- A known category with identifier `0xFFFFFFFF` is no longer reported as one of unknown kind. It
+  was seen in 17 custom destinations lists of an evidence run, always without entries; its meaning
+  is undocumented and it is treated as harmless by inference.
 - `parse_shell_item` no longer panics on a buffer of two bytes whose declared size is larger
   (e.g. `40 00`): it returns a corrupted-format error. The only behaviour change from the
   decoder as moved.

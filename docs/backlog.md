@@ -15,12 +15,24 @@
 
 The stream count is `7z l` over the automatic lists plus the link signatures in the custom ones.
 
-- 17 errors were "category(ies) with an unknown identifier" for the identifier `0xFFFFFFFF`: a
-  known category with no entries that Windows writes itself. The format document does not name
-  it. Fixed: it is no longer an error.
+- 17 errors were "category(ies) with an unknown identifier" for the identifier `0xFFFFFFFF`.
+  It was seen in 17 lists of this run, always in a known category without entries. Its meaning is
+  undocumented: we infer that it is harmless and no longer report it.
 - The 3 errors left are "N bytes after the link" in streams of automatic lists. The bytes are
   the end of an earlier, longer link (path text, tracker block, property store, terminal
   block): the stream was not shortened when the link was rewritten. The error is correct.
+
+## Fuzzing, 2026-12-22
+
+`cargo +nightly fuzz run <target> -- -max_total_time=600 -timeout=20 -max_len=65536` (cargo-fuzz
+0.13.2), the four targets in parallel, from synthetic seeds.
+
+| Target | Runs in 10 minutes | Findings |
+|---|---|---|
+| `id_list` | 3,792,072 | none |
+| `lnk` | 3,969,645 | none |
+| `destlist` | 3,357,405 | none |
+| `custom` | 1,047,562 | none |
 
 ## Spot check against third-party tools, 2026-12-22
 

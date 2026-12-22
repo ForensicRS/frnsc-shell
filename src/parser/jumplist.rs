@@ -275,8 +275,8 @@ fn unpaired(entry: &AutomaticEntry, dest_list_complete: bool) -> Option<&'static
     }
 }
 
-/// The identifier of the empty known category Windows writes into some lists. The format
-/// document does not name it.
+/// A known category identifier seen in 17 lists of an evidence run, always without entries. Its
+/// meaning is undocumented; that it is harmless is an inference.
 const EMPTY_CATEGORY: u32 = u32::MAX;
 
 /// An error for the categories of a kind that is not known, which hold nothing to make a record

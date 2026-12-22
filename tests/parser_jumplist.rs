@@ -378,12 +378,42 @@ fn categories() {
     );
 }
 
-/// Windows writes a list whose only category is a known one with identifier `0xFFFFFFFF`: the
-/// format document does not name it, but it holds nothing and nothing is wrong with the file.
+/// A known category with identifier `0xFFFFFFFF` was seen in 17 lists of an evidence run, always
+/// without entries. Its meaning is undocumented; it is treated as harmless by inference.
 #[test]
 fn placeholder_category() {
     let items = run(vec![(CUSTOM, custom(&[known_category(u32::MAX)]))]);
     assert!(items.is_empty(), "{items:?}");
+}
+
+#[test]
+fn placeholder_category_is_not_counted_as_unknown() {
+    let file = custom(&[known_category(u32::MAX), known_category(9)]);
+    let items = run(vec![(CUSTOM, file)]);
+    let errors = errs(&items);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("1 category(ies) with an unknown identifier, the first 9 "),
+        "{errors:?}"
+    );
+}
+
+/// Entries under the identifier are not what was seen: the structure breaks at their count.
+#[test]
+fn placeholder_category_with_a_link_is_carved() {
+    let mut category = [1u32, u32::MAX, 1].map(u32::to_le_bytes).concat();
+    category.extend(LNK_CLASS);
+    category.extend(link(r"C:\a.txt"));
+    category.extend(FOOTER);
+    let items = run(vec![(CUSTOM, custom(&[category]))]);
+    let errors = errs(&items);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("category footer"), "{errors:?}");
+    let [record] = oks(&items)[..] else {
+        panic!("{items:?}")
+    };
+    assert_eq!(text(record, "jumplist.found_by"), Some("signature"));
+    assert_eq!(text(record, "file.path"), Some(r"C:\a.txt"));
 }
 
 #[test]

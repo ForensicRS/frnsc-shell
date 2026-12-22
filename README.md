@@ -74,8 +74,9 @@ found by signature where its structure breaks.
 - Other extra data blocks (console, property store, shim, the second ID list and so on) are kept as
   signature and size.
 - Records do not carry the icon environment, Darwin or known folder values, the header's
-  attributes, show command, hotkey and icon index, or the times of the single shell items. The
-  library has them on `ShellLink`.
+  attributes, show command, hotkey and icon index, the times of the single shell items, or the
+  droid and birth droid GUIDs of the tracker block and of `DestList`. The library has them on
+  `ShellLink` and `DestEntry`.
 - Single-byte strings are read as Latin-1: the files do not name their code page.
 - A `DestList` of another version is an error; the link streams are still read.
 - The frequent and recent categories of a custom list only name the system's lists and hold no
