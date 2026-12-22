@@ -6,6 +6,7 @@
 mod idlist;
 mod item;
 mod lnk;
+mod parser;
 
 pub use idlist::{IdList, MAX_ID_LIST_ITEMS, parse_id_list, push_segment};
 pub use item::{ArchiveEntry, FileEntry, NetworkLocation, ShellItem, parse_shell_item};
@@ -13,3 +14,4 @@ pub use lnk::{
     ExtraData, LinkHeader, LinkInfo, LnkAnomaly, MAX_EXTRA_BLOCKS, MAX_LNK_SIZE, PathSource,
     ShellLink, StringData, Tracker, has_trailing_data, is_link_header, parse_link,
 };
+pub use parser::lnk::{FIELDS as LNK_FIELDS, LnkParserFactory};

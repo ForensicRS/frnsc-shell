@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   block are reported.
 - `ShellLink::target` (and which source it came from, `PathSource`), `ShellLink::anomalies`
   (`LnkAnomaly`) and `has_trailing_data`.
+- `windows.lnk` parser (`LnkParserFactory`, fields `LNK_FIELDS`): one record per `.lnk` on the
+  source, or under the folders (`with_folders`) and in the files (`with_files`) given. Files at
+  the locations of `WindowsUserRecentFiles` and `WindowsStartupFolders` are labelled with them.
 
 ### Fixed
 

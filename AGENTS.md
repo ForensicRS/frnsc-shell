@@ -2,8 +2,8 @@
 
 ## Project Overview
 
-frnsc-shell decodes Windows shell data: shell items now; LNK files and Jump Lists, with their
-`forensic-rs` parsers, format openers and provider hooks, are planned. It holds the
+frnsc-shell decodes Windows shell data: shell items and LNK files now, with the `windows.lnk`
+`forensic-rs` parser; Jump Lists, format openers and provider hooks are planned. It holds the
 ecosystem's only shell item decoder.
 
 **Depends on:** [`forensic-rs`](https://github.com/ForensicRS/forensic-rs) 0.14 and
@@ -19,6 +19,8 @@ Apply the `forensic-rs-tool-review` skill (copied into `.claude/skills/`) to eve
 - `src/idlist.rs`: `parse_id_list` (ITEMIDLIST walk) and `push_segment` (path joining).
 - `src/lnk/`: `parse_link` and `ShellLink`: `header.rs`, `linkinfo.rs`, `strings.rs`,
   `extra.rs` (extra data blocks), `target.rs` (target choice, anomalies).
+- `src/parser/`: `find.rs` (which files a parser reads), `record.rs` (shared record fields),
+  `lnk.rs` (`windows.lnk`).
 
 ## Error handling
 
