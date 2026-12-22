@@ -4,7 +4,7 @@ Windows shell data: shell items, the building block of ShellBags, shortcuts (`.l
 Lists. Pure Rust, no Windows APIs.
 
 **Implements:** `ArtifactParserFactory` for shortcuts (`windows.lnk`) and Jump Lists
-(`windows.jumplists`), and `FormatFactory` openers for both. Provider hooks are planned.
+(`windows.jumplists`), and `FormatFactory` openers and `ProviderHook`s for both.
 
 Built on [`forensic-rs`](https://github.com/ForensicRS/forensic-rs). The decoder is a pure
 function over bytes, so it runs the same on a live system, a parsed image or a test fixture.
@@ -55,6 +55,12 @@ The automatic destinations probe reads only the header and the directory of a co
 mounted object is held in memory: a link its fields; a Jump List the whole file (an automatic one
 with its parsed directory), one segment per link and at most 100 error lines. The resolver's cache
 charges it the file's size only.
+
+## Browsing one file
+
+`LnkHook` and `JumpListHook` attach to a `HookedProvider`: `a.lnk/[lnk]/file.path`, or
+`x.automaticDestinations-ms/[jumplist]/0/file.path`. Build them with the **same access-checked
+filesystem** as the provider: they read the file through it. Each request decodes the file again.
 
 ## Testing
 

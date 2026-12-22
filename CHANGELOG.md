@@ -60,6 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limit and the resolver's `materialize_in_memory_limit`: with the default limits, a Jump List over
   32 MiB is not mounted as an object (`windows.jumplists` reads up to 64 MiB). The automatic
   destinations opener is `frnsc-jumplist-automatic-destinations`.
+- Provider hooks (`LnkHook`, `JumpListHook`): `[lnk]` below a link lists its fields,
+  `[jumplist]` below a Jump List its entries, with `jumplist.errors` when part of it could not be
+  read. They read through the filesystem given to them, which must be the provider's own.
 - `CustomEntry::offset` and `CustomEntry::len`, the bytes a link was read from.
 
 ### Fixed

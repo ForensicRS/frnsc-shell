@@ -24,5 +24,6 @@ pub use lnk::{
 pub use open::format::{
     AutomaticDestinationsFormatFactory, CustomDestinationsFormatFactory, LnkFormatFactory,
 };
+pub use open::hook::{JumpListHook, LnkHook};
 pub use parser::jumplist::{FIELDS as JUMPLIST_FIELDS, JumpListParserFactory};
 pub use parser::lnk::{FIELDS as LNK_FIELDS, LnkParserFactory};

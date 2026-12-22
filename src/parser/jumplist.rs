@@ -22,7 +22,7 @@ const AUTOMATIC_SUFFIX: &str = ".automaticdestinations-ms";
 const CUSTOM_SUFFIX: &str = ".customdestinations-ms";
 
 /// How a compound file starts.
-const CFB_SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+pub(crate) const CFB_SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
 /// The fields of a `windows.jumplists` record.
 pub const FIELDS: &[FieldSpec] = &[
@@ -142,7 +142,7 @@ impl ArtifactParserFactory for JumpListParserFactory {
         let acquisition = ctx.acquisition();
         // One file is read each time the pipeline has had all of the one before.
         let records = files.into_iter().flat_map(move |found| {
-            let (list, errors) = match read(fs.as_ref(), &found) {
+            let (list, errors) = match read(fs.as_ref(), &found.path) {
                 Ok(list) => (list.entries, list.errors),
                 Err(e) => (Vec::new(), vec![e]),
             };
@@ -186,15 +186,15 @@ impl ArtifactParserFactory for JumpListParserFactory {
 }
 
 /// One Jump List, of either kind.
-struct JumpList {
-    entries: Vec<ForensicResult<Entry>>,
-    errors: Vec<ForensicError>,
+pub(crate) struct JumpList {
+    pub(crate) entries: Vec<ForensicResult<Entry>>,
+    pub(crate) errors: Vec<ForensicError>,
 }
 
-struct Entry {
+pub(crate) struct Entry {
     /// How the entry's errors name it.
     name: String,
-    link: Option<ShellLink>,
+    pub(crate) link: Option<ShellLink>,
     origin: Origin,
 }
 
@@ -212,13 +212,13 @@ enum Origin {
 }
 
 /// The list in the file, of the kind its name says, or else its content.
-fn read(fs: &dyn FileSystem, found: &Found) -> ForensicResult<JumpList> {
+pub(crate) fn read(fs: &dyn FileSystem, path: &FPathBuf) -> ForensicResult<JumpList> {
     let mut data = Vec::new();
     // One byte more than a Jump List may have, for the readers to refuse.
-    fs.open(found.path.as_path())?
+    fs.open(path.as_path())?
         .take(MAX_JUMPLIST_SIZE as u64 + 1)
         .read_to_end(&mut data)?;
-    let automatic = match named(&found.path) {
+    let automatic = match named(path) {
         Some((automatic, _)) => automatic,
         None => data.starts_with(&CFB_SIGNATURE),
     };
@@ -310,6 +310,11 @@ fn fill(record: &mut ForensicData, found: &Found, entry: &Entry) {
     record.set(dictionary::EVENT_ACTION, "jump-list-entry");
     artifact_fields(record, found);
     set_text(record, "jumplist.app_id", app_id(&found.path));
+    entry_fields(record, entry);
+}
+
+/// What the list and the link say of an entry, wherever the list is.
+pub(crate) fn entry_fields(record: &mut ForensicData, entry: &Entry) {
     if let Some(link) = &entry.link {
         link_fields(record, link);
     }

@@ -83,7 +83,7 @@ impl FormatFactory for LnkFormatFactory {
         let data = read_whole(file, ctx, "LNK", MAX_LNK_SIZE)?;
         let link = parse_link(&data).map_err(|error| locate(error, ctx))?;
         Ok(Mounted::Object(Arc::new(LinkObject {
-            attributes: link_attributes(&link, &data, ctx),
+            attributes: link_attributes(&link, &data, ctx.locator().to_string()),
         })))
     }
 }
@@ -343,10 +343,14 @@ fn locate(error: ForensicError, ctx: &MountContext<'_>) -> ForensicError {
 }
 
 /// The fields a parser's record of the link has of it.
-fn link_attributes(link: &ShellLink, data: &[u8], ctx: &MountContext<'_>) -> BTreeMap<Text, Field> {
+pub(super) fn link_attributes(
+    link: &ShellLink,
+    data: &[u8],
+    name: String,
+) -> BTreeMap<Text, Field> {
     // The record is only where the fields are written: its provenance goes nowhere.
     let source = ProvenanceStore::new()
-        .register_source(SourceKey::Path(ctx.locator().to_string()))
+        .register_source(SourceKey::Path(name))
         .mint(Acquisition::ImageRead, Recovery::Allocated);
     let artifact = Artifact::from(WindowsArtifacts::LnkFiles);
     let mut record = ForensicData::new("", artifact, source);
@@ -388,7 +392,7 @@ fn list_attributes(
 }
 
 /// What could not be read, so that a partial object does not pass for a whole one.
-fn set_errors(
+pub(super) fn set_errors(
     attributes: &mut BTreeMap<Text, Field>,
     name: &'static str,
     errors: &[ForensicError],
