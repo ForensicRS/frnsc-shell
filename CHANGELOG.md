@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Shell item decoder (`parse_shell_item`, `ShellItem`, `FileEntry`, `NetworkLocation`,
   `ArchiveEntry`), moved from `frnsc-winreg-activity`. `ShellItem::is_absolute` is now public.
+- ID lists: `parse_id_list` (`IdList`, at most `MAX_ID_LIST_ITEMS` = 256 items; a bad item does
+  not hide the others) and `push_segment` for path joining.
 
 ### Fixed
 

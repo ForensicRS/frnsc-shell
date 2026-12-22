@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-//! Synthetic shell item builders.
+//! Synthetic shell item and ID list builders.
 
 /// A FAT date (low half) and time (high half).
 pub fn fat(year: u32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> u32 {
@@ -93,4 +93,18 @@ pub fn archive_entry(name: &str, parent: &str) -> Vec<u8> {
     item.extend_from_slice(&utf16z(parent));
     item.extend_from_slice(&[0, 0]);
     with_size(item)
+}
+
+/// A `0x32` file entry, otherwise like [directory].
+pub fn file_item(short: &str, long: &str) -> Vec<u8> {
+    let mut item = directory(short, long, 0, 0, 0);
+    item[2] = 0x32;
+    item
+}
+
+/// The items followed by the two-byte terminator.
+pub fn id_list(items: &[Vec<u8>]) -> Vec<u8> {
+    let mut data = items.concat();
+    data.extend_from_slice(&[0, 0]);
+    data
 }

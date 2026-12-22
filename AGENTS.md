@@ -16,6 +16,7 @@ Apply the `forensic-rs-tool-review` skill (copied into `.claude/skills/`) to eve
 ## Module structure
 
 - `src/item.rs`: `ShellItem` and friends, `parse_shell_item`, known folders, FAT times.
+- `src/idlist.rs`: `parse_id_list` (ITEMIDLIST walk) and `push_segment` (path joining).
 
 ## Error handling
 
