@@ -229,6 +229,49 @@ fn a_compound_file_without_a_destlist_is_no() {
     assert_eq!(probe(&factory, magic), ProbeScore::No);
 }
 
+/// One added `DestList` must not hide a document from the openers of its own format.
+#[test]
+fn a_compound_file_that_is_not_a_jump_list_is_no() {
+    let factory = AutomaticDestinationsFormatFactory;
+    let data = destlist(3, &[Dest::default()]);
+    let a = link("a");
+    for other in ["WordDocument", "1A", "01", "\u{5}SummaryInformation"] {
+        for streams in [
+            [("DestList", &data[..]), ("1", &a[..]), (other, &a[..])],
+            [(other, &a[..]), ("1", &a[..]), ("DestList", &data[..])],
+        ] {
+            assert_eq!(probe(&factory, cfb(&streams)), ProbeScore::No, "{other}");
+        }
+    }
+    let lists = [
+        vec![("DestList", &data[..])],
+        vec![
+            ("DestList", &data),
+            ("DestListPropertyStore", b"x"),
+            ("1f", &a),
+        ],
+    ];
+    for streams in lists {
+        assert_eq!(probe(&factory, cfb(&streams)), ProbeScore::Exact);
+    }
+
+    // A storage.
+    let mut storage = automatic();
+    let at = dir_entry(&storage, "2");
+    storage[at + 66] = 1;
+    assert_eq!(probe(&factory, storage), ProbeScore::No);
+    // A DestList that is in the directory but not in the root's tree.
+    let mut loose = cfb(&[("1", &a), ("DestList", &data)]);
+    let at = dir_entry(&loose, "1");
+    loose[at + 72..at + 76].fill(0xFF);
+    assert_eq!(probe(&factory, loose), ProbeScore::No);
+    // Siblings that point at each other.
+    let mut looped = cfb(&[("1", &a), ("2", &a), ("DestList", &data)]);
+    let at = dir_entry(&looped, "2");
+    looped[at + 72..at + 76].copy_from_slice(&1u32.to_le_bytes());
+    assert_eq!(probe(&factory, looped), ProbeScore::No);
+}
+
 #[test]
 fn an_automatic_list_wins_over_the_generic_ole_object() {
     let ours: Vec<Arc<dyn FormatFactory>> = vec![
@@ -240,13 +283,18 @@ fn an_automatic_list_wins_over_the_generic_ole_object() {
         .factory(Arc::new(frnsc_ole::OleFormatFactory::new()))
         .factories(ours)
         .build();
-    let fs = memory(&[(AUTO, automatic())]);
-    let locator = EvidenceLocator::root().push(LocatorSegment::Path(FPathBuf::from(AUTO)));
-    let file = fs.open(FPath::new(AUTO)).unwrap();
-    let mounted = resolver
-        .resolve(&fs, &locator, file, None, &CancellationToken::new())
-        .unwrap();
-    assert_eq!(mounted.as_object().unwrap().kind(), "jumplist");
+    let data = destlist(3, &[Dest::default()]);
+    let document = cfb(&[("WordDocument", &[7; 5000]), ("DestList", &data)]);
+    let fs = memory(&[(AUTO, automatic()), ("a.doc", document)]);
+    for (path, ours) in [(AUTO, true), ("a.doc", false)] {
+        let locator = EvidenceLocator::root().push(LocatorSegment::Path(FPathBuf::from(path)));
+        let file = fs.open(FPath::new(path)).unwrap();
+        let mounted = resolver
+            .resolve(&fs, &locator, file, None, &CancellationToken::new())
+            .unwrap();
+        let kind = mounted.as_object().unwrap().kind();
+        assert_eq!(kind == "jumplist", ours, "{path}: {kind}");
+    }
 }
 
 #[test]

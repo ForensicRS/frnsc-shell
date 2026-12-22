@@ -16,7 +16,7 @@ use super::{
 };
 use crate::lnk::{MAX_LNK_SIZE, ShellLink, has_trailing_data, parse_link};
 
-const DEST_LIST: &str = "DestList";
+pub(crate) const DEST_LIST: &str = "DestList";
 
 /// One item of a Jump List: what `DestList` says of it, its link, or both.
 #[derive(Debug)]
@@ -195,7 +195,7 @@ pub(crate) fn parse_compound(data: Vec<u8>) -> ForensicResult<(AutomaticDestinat
 }
 
 /// The number a stream name stands for: lowercase hexadecimal with no leading zero.
-fn entry_number(name: &str) -> Option<u32> {
+pub(crate) fn entry_number(name: &str) -> Option<u32> {
     let number = u32::from_str_radix(name, 16).ok()?;
     (format!("{number:x}") == name).then_some(number)
 }

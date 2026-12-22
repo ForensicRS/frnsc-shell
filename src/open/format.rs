@@ -10,7 +10,10 @@ use forensic_rs::prelude::*;
 use forensic_rs::traits::vfs::VMetadata;
 use frnsc_ole::OleFile;
 
-use crate::jumplist::{MAX_JUMPLIST_SIZE, NoLink, parse_compound, parse_custom, walk_directory};
+use crate::jumplist::{
+    DEST_LIST, MAX_JUMPLIST_SIZE, NoLink, entry_number, parse_compound, parse_custom,
+    walk_directory,
+};
 use crate::lnk::{LINK_CLSID, MAX_LNK_SIZE, ShellLink, is_link_header, parse_link};
 use crate::parser::jumplist::{app_id, unknown_categories};
 use crate::parser::record::{link_fields, trailing_data};
@@ -31,8 +34,8 @@ const MAX_OBJECT_ERRORS: usize = 100;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LnkFormatFactory;
 
-/// Opens a `*.automaticDestinations-ms` file, a compound file with a `DestList` stream, as an
-/// object of kind `jumplist`. With the default `Limits`, one over 32 MiB is not mounted.
+/// Opens a `*.automaticDestinations-ms` file, a compound file with a `DestList` stream and no
+/// stream or storage that a Jump List has not, as an object of kind `jumplist`. With the default `Limits`, one over 32 MiB is not mounted.
 ///
 /// The mounted object holds the whole compound file and its directory in memory, though the
 /// resolver's cache charges it the file's size only.
@@ -107,7 +110,9 @@ impl FormatFactory for AutomaticDestinationsFormatFactory {
         &["automaticdestinations-ms"]
     }
 
-    /// Reads the header and the directory only, up to a stream named `DestList`. A file over the
+    /// `Exact` when the directory holds what a Jump List does and nothing else, so that a document
+    /// with a `DestList` added still reaches the openers of its own format. Reads the header and
+    /// the directory only, up to the first record that a Jump List does not have. A file over the
     /// size limit, or one that cannot be read, is `No`: an error here would end the resolver's
     /// whole search.
     fn probe(
@@ -117,7 +122,7 @@ impl FormatFactory for AutomaticDestinationsFormatFactory {
     ) -> ForensicResult<ProbeScore> {
         let max = limit(ctx, MAX_JUMPLIST_SIZE) as u64;
         probing(file, |file| {
-            Ok(if has_dest_list(file, max).unwrap_or(false) {
+            Ok(if is_jump_list(file, max).unwrap_or(false) {
                 ProbeScore::Exact
             } else {
                 ProbeScore::No
@@ -232,8 +237,17 @@ impl FormatFactory for CustomDestinationsFormatFactory {
     }
 }
 
-/// Whether the compound file has a stream named `DestList`, and no more than `max` bytes.
-fn has_dest_list(file: &mut dyn VirtualFile, max: u64) -> ForensicResult<bool> {
+/// Beside `DestList` and the links, the one other stream Windows is known to write. Not seen in
+/// the lists of an evidence run; other tools document it.
+const PROPERTY_STORE: &str = "DestListPropertyStore";
+/// The object types of a directory record.
+const UNUSED: u8 = 0;
+const STREAM: u8 = 2;
+const ROOT: u8 = 5;
+
+/// Whether the compound file, of no more than `max` bytes, holds what a Jump List does and
+/// nothing else: `DestList` in the root, streams named as links are, and no storage.
+fn is_jump_list(file: &mut dyn VirtualFile, max: u64) -> ForensicResult<bool> {
     if read_up_to(file, CFB_MAGIC.len() as u64)? != CFB_MAGIC {
         return Ok(false);
     }
@@ -242,27 +256,72 @@ fn has_dest_list(file: &mut dyn VirtualFile, max: u64) -> ForensicResult<bool> {
     if len > max {
         return Ok(false);
     }
-    let mut found = false;
+    let mut records = Vec::new();
+    let mut foreign = false;
     walk_directory(file, len, |record| {
-        if record[66] == 2 && is_named_dest_list(record) {
-            found = true;
+        let name = stream_name(record);
+        let is_dest_list = name.as_deref() == Some(DEST_LIST);
+        foreign = match (records.len(), record[66]) {
+            (0, kind) => kind != ROOT,
+            (_, UNUSED) => false,
+            (_, STREAM) => !name.is_some_and(|name| {
+                is_dest_list || name == PROPERTY_STORE || entry_number(&name).is_some()
+            }),
+            _ => true,
+        };
+        let link = |at: usize| {
+            let bytes = record.get(at..).and_then(<[u8]>::first_chunk::<4>);
+            bytes.map_or(u32::MAX, |&bytes| u32::from_le_bytes(bytes))
+        };
+        records.push(Record {
+            siblings: [link(68), link(72)],
+            child: link(76),
+            is_dest_list: is_dest_list && record[66] == STREAM,
+        });
+        if foreign {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
         }
     })?;
-    Ok(found)
+    Ok(!foreign && root_has_dest_list(&records))
 }
 
-/// Whether a directory record's name, UTF-16 with its NUL, is `DestList`.
-fn is_named_dest_list(record: &[u8; 128]) -> bool {
-    let name = "DestList\0".encode_utf16().flat_map(u16::to_le_bytes);
-    let len = u16::from_le_bytes([record[64], record[65]]);
-    len == 18
-        && record
-            .iter()
-            .zip(name)
-            .all(|(&stored, byte)| stored == byte)
+/// What the probe keeps of a directory record.
+struct Record {
+    siblings: [u32; 2],
+    child: u32,
+    is_dest_list: bool,
+}
+
+/// Whether `DestList` is in the tree of siblings below the root, the first record.
+fn root_has_dest_list(records: &[Record]) -> bool {
+    let mut seen = vec![false; records.len()];
+    let mut next: Vec<u32> = records.first().map(|root| root.child).into_iter().collect();
+    while let Some(index) = next.pop() {
+        let index = index as usize;
+        let Some(record) = records.get(index) else {
+            continue;
+        };
+        if std::mem::replace(&mut seen[index], true) {
+            continue;
+        }
+        if record.is_dest_list {
+            return true;
+        }
+        next.extend(record.siblings);
+    }
+    false
+}
+
+/// A directory record's name: UTF-16, with its size in bytes, the NUL included, at 64. `None` if
+/// it is not one.
+fn stream_name(record: &[u8; 128]) -> Option<String> {
+    let size = usize::from(u16::from_le_bytes([record[64], record[65]]));
+    let (units, odd) = record.get(..64)?.get(..size)?.as_chunks::<2>();
+    let (_nul, units) = units.split_last().filter(|_| odd.is_empty())?;
+    let units: Vec<u16> = units.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
+    String::from_utf16(&units).ok()
 }
 
 /// Whether a category starts as one does. `None` if it is cut.

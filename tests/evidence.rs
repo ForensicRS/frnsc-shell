@@ -5,13 +5,15 @@
 //! `cargo test --release --test evidence -- --ignored --nocapture`
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::Arc;
 
+use forensic_rs::core::fs::walk::WalkOptions;
 use forensic_rs::core::fs::{ChRootFileSystem, StdVirtualFS};
+use forensic_rs::core::limits::{Limits, MemorySpillStore};
+use forensic_rs::core::locator::{EvidenceLocator, LocatorSegment};
 use forensic_rs::prelude::*;
 use forensic_rs::utils::testing::collect_run;
-use frnsc_shell::{JumpListParserFactory, LnkParserFactory};
+use frnsc_shell::{AutomaticDestinationsFormatFactory, JumpListParserFactory, LnkParserFactory};
 
 /// How often each key was seen.
 #[derive(Default)]
@@ -66,12 +68,8 @@ fn quoted_text_is_masked() {
     assert!(text.ends_with("stream <quoted>: N bytes"), "{text}");
 }
 
-fn run(root: &Path, parser: &dyn ArtifactParserFactory, paths: bool) {
-    let fs = ChRootFileSystem::new(
-        FPathBuf::from(root.to_string_lossy().as_ref()),
-        Arc::new(StdVirtualFS::new()),
-    );
-    let sources = TriageSources::builder().vfs(Arc::new(fs)).build();
+fn run(fs: &Arc<dyn FileSystem>, parser: &dyn ArtifactParserFactory, paths: bool) {
+    let sources = TriageSources::builder().vfs(fs.clone()).build();
     let triage = TriageContext::new("HOST", "evidence");
     let cancellation = CancellationToken::new();
     let ctx = ParseContext::new(&sources, &triage, &cancellation);
@@ -117,6 +115,29 @@ fn run(root: &Path, parser: &dyn ArtifactParserFactory, paths: bool) {
     fields.print("records with each field");
 }
 
+/// How the opener's probe scores the automatic lists on `fs`.
+fn probes(fs: &Arc<dyn FileSystem>) {
+    let mut scores = Counts::default();
+    for entry in fs.walk(FPath::new(""), &WalkOptions::default()) {
+        let Ok(entry) = entry else {
+            scores.add("not listed");
+            continue;
+        };
+        let name = entry.path.as_str().to_ascii_lowercase();
+        if entry.file_type != VFileType::File || !name.ends_with(".automaticdestinations-ms") {
+            continue;
+        }
+        let mut file = fs.open(entry.path.as_path()).unwrap();
+        let locator = EvidenceLocator::root().push(LocatorSegment::Path(entry.path));
+        let (limits, spill) = (Limits::default(), MemorySpillStore::default());
+        let token = CancellationToken::new();
+        let ctx = MountContext::new(fs, &locator, &limits, 0, &spill, None, &token);
+        let score = AutomaticDestinationsFormatFactory.probe(file.as_mut(), &ctx);
+        scores.add(format!("{:?}", score.unwrap()));
+    }
+    scores.print("automatic lists by probe score");
+}
+
 #[test]
 #[ignore = "needs FRNSC_SHELL_EVIDENCE"]
 fn evidence() {
@@ -125,7 +146,11 @@ fn evidence() {
     for (index, root) in std::env::split_paths(&folders).enumerate() {
         assert!(root.is_dir(), "not a folder");
         println!("== folder {index}");
-        run(&root, &LnkParserFactory::new(), paths);
-        run(&root, &JumpListParserFactory::new(), paths);
+        let root = FPathBuf::from(root.to_string_lossy().as_ref());
+        let fs: Arc<dyn FileSystem> =
+            Arc::new(ChRootFileSystem::new(root, Arc::new(StdVirtualFS::new())));
+        run(&fs, &LnkParserFactory::new(), paths);
+        run(&fs, &JumpListParserFactory::new(), paths);
+        probes(&fs);
     }
 }

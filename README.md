@@ -51,7 +51,10 @@ The openers also stay within the resolver's `Limits::materialize_in_memory_limit
 default limits, a Jump List over 32 MiB is not mounted as an object. The `windows.jumplists`
 parser reads up to 64 MiB.
 
-The automatic destinations probe reads only the header and the directory of a compound file. A
+The automatic destinations probe reads only the header and the directory of a compound file. It
+takes one with a `DestList` in its root, no storage, and no stream but those of a Jump List
+(entry numbers and `DestListPropertyStore`); any other is left to the openers of its own format,
+though `windows.jumplists` still reads it if its name says so. A
 mounted object is held in memory: a link its fields; a Jump List the whole file (an automatic one
 with its parsed directory), one segment per link and at most 100 error lines. The resolver's cache
 charges it the file's size only.
@@ -60,7 +63,8 @@ charges it the file's size only.
 
 `LnkHook` and `JumpListHook` attach to a `HookedProvider`: `a.lnk/[lnk]/file.path`, or
 `x.automaticDestinations-ms/[jumplist]/0/file.path`. Build them with the **same access-checked
-filesystem** as the provider: they read the file through it. Each request decodes the file again.
+filesystem** as the provider: they read the file through it. Each request reads and decodes the
+whole file again.
 
 ## What is and is not read
 
@@ -90,7 +94,7 @@ found by signature where its structure breaks.
 Fixtures are built by test code; the repository holds no evidence.
 
 ```sh
-# Fuzzing (nightly and cargo-fuzz): id_list, lnk, destlist, custom. The corpus is not committed.
+# Fuzzing (nightly and cargo-fuzz): id_list, lnk, destlist, automatic, custom. The corpus is not committed.
 cargo +nightly fuzz run lnk -- -max_total_time=600
 
 # Both parsers over your own collections: counts of records, errors and anomalies.
