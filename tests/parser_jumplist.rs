@@ -378,6 +378,14 @@ fn categories() {
     );
 }
 
+/// Windows writes a list whose only category is a known one with identifier `0xFFFFFFFF`: the
+/// format document does not name it, but it holds nothing and nothing is wrong with the file.
+#[test]
+fn placeholder_category() {
+    let items = run(vec![(CUSTOM, custom(&[known_category(u32::MAX)]))]);
+    assert!(items.is_empty(), "{items:?}");
+}
+
 #[test]
 fn carved_entries() {
     let mut file = custom(&[tasks_category(&[link(r"C:\a.txt")])]);

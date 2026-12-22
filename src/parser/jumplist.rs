@@ -275,11 +275,15 @@ fn unpaired(entry: &AutomaticEntry, dest_list_complete: bool) -> Option<&'static
     }
 }
 
+/// The identifier of the empty known category Windows writes into some lists. The format
+/// document does not name it.
+const EMPTY_CATEGORY: u32 = u32::MAX;
+
 /// An error for the categories of a kind that is not known, which hold nothing to make a record
 /// of.
 pub(crate) fn unknown_categories(categories: &[Category]) -> Option<ForensicError> {
     let mut unknown = categories.iter().filter_map(|category| match category {
-        Category::Unknown(identifier) => Some(*identifier),
+        Category::Unknown(identifier) if *identifier != EMPTY_CATEGORY => Some(*identifier),
         _ => None,
     });
     let first = unknown.next()?;
