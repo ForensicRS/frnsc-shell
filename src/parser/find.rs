@@ -164,7 +164,10 @@ pub(crate) fn find(
             for (path, root) in &roots {
                 let deepest = depth(root) + MAX_DEPTH as usize;
                 let mut taken = Vec::new();
+                // The folder the walk has just gone into: the root, to begin with.
+                let mut opened = Some(path.clone());
                 for entry in fs.walk(path.as_path(), &options) {
+                    let folder = opened.take();
                     match entry {
                         Ok(e) if e.file_type == VFileType::File && wanted(e.path.as_path()) => {
                             let this = key(e.path.as_str());
@@ -173,15 +176,20 @@ pub(crate) fn find(
                                 searched.push(e.path);
                             }
                         }
-                        Ok(e)
-                            if e.file_type == VFileType::Directory
-                                && depth(&key(e.path.as_str())) > deepest =>
-                        {
-                            too_deep.insert(key(e.path.as_str()), e.path);
+                        Ok(e) if e.file_type == VFileType::Directory => {
+                            let this = key(e.path.as_str());
+                            if depth(&this) > deepest {
+                                too_deep.insert(this, e.path);
+                            } else {
+                                opened = Some(e.path);
+                            }
                         }
                         Ok(_) => {}
                         Err(e) => {
-                            if walked.insert(e.to_string()) {
+                            let e = locate_error(fs.as_ref(), folder, e);
+                            // Without a path, two errors that read alike may be about two
+                            // folders: better to report one twice than to lose one.
+                            if e.path().is_none() || walked.insert(e.to_string()) {
                                 errors.push(e);
                             }
                         }
@@ -275,6 +283,22 @@ fn locations(
             Some((key(file.path.as_str()), *name))
         })
         .collect())
+}
+
+/// `error` with the folder it is about, if it names none and listing `folder` fails the same way.
+/// The walk does not say which folder failed, so it is asked again.
+fn locate_error(
+    fs: &dyn FileSystem,
+    folder: Option<FPathBuf>,
+    error: ForensicError,
+) -> ForensicError {
+    let Some(folder) = folder.filter(|_| error.path().is_none()) else {
+        return error;
+    };
+    match fs.read_dir(folder.as_path()) {
+        Err(again) if again.to_string() == error.to_string() => error.with_path(folder),
+        _ => error,
+    }
 }
 
 /// Whether the path of key `this` is below the folder of key `root`.

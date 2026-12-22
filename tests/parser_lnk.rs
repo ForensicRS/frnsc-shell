@@ -421,8 +421,8 @@ struct Fs {
     inner: InMemoryVirtualFileSystem,
     read: Arc<AtomicUsize>,
     listed: Arc<AtomicUsize>,
-    /// A folder that cannot be listed.
-    unreadable: Option<&'static str>,
+    /// Folders that cannot be listed, all with the same error, which names no path.
+    unreadable: &'static [&'static str],
 }
 
 impl Fs {
@@ -431,7 +431,7 @@ impl Fs {
             inner,
             read: Arc::default(),
             listed: Arc::default(),
-            unreadable: None,
+            unreadable: &[],
         }
     }
 
@@ -493,8 +493,8 @@ impl FileSystem for Fs {
         path: &FPath,
     ) -> ForensicResult<Box<dyn Iterator<Item = ForensicResult<DirEntry>> + '_>> {
         self.listed.fetch_add(1, Ordering::Relaxed);
-        if self.unreadable == Some(path.as_str()) {
-            return Err(ForensicError::other("test", format!("cannot list {path}")));
+        if self.unreadable.contains(&path.as_str()) {
+            return Err(ForensicError::other("test", "cannot list".to_string()));
         }
         self.inner.read_dir(path)
     }
@@ -580,7 +580,7 @@ fn labelling_reads_nothing_more() {
 #[test]
 fn folders_outside_the_selection_are_not_read() {
     let mut fs = Fs::new(memory(&["Users/bob/Desktop/b.lnk", "Users/alice/x.lnk"]));
-    fs.unreadable = Some("Users/alice");
+    fs.unreadable = &["Users/alice"];
     let sources = TriageSources::builder()
         .vfs(Arc::new(fs))
         .catalog(catalog())
@@ -626,7 +626,7 @@ fn selections_from_the_current_folder() {
 #[test]
 fn overlapping_folders_report_a_problem_once() {
     let mut fs = Fs::new(memory(&["x/y/a.lnk", "x/y/z/b.lnk"]));
-    fs.unreadable = Some("x/y/z");
+    fs.unreadable = &["x/y/z"];
     let parser = LnkParserFactory::new().with_folders(["x", "x/y"].map(FPathBuf::from));
     let items = run(&parser, fs);
     assert_eq!(paths(&items), ["x/y/a.lnk"]);
@@ -638,4 +638,16 @@ fn overlapping_folders_report_a_problem_once() {
     let items = run(&parser, memory(&[&deep]));
     let errors = errs(&items);
     assert_eq!(errors.len(), 1, "{errors:?}");
+}
+
+#[test]
+fn unreadable_folders_with_the_same_error_are_each_reported() {
+    let mut fs = Fs::new(memory(&["a/x.lnk", "b/x.lnk", "c.lnk"]));
+    fs.unreadable = &["a", "b"];
+    let items = run(&LnkParserFactory::new(), fs);
+    assert_eq!(paths(&items), ["c.lnk"]);
+    let errors = errs(&items);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors[0].contains("path: a"), "{errors:?}");
+    assert!(errors[1].contains("path: b"), "{errors:?}");
 }
