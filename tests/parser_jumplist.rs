@@ -273,7 +273,7 @@ fn a_damaged_link_is_its_record_and_an_err() {
 }
 
 #[test]
-fn a_single_link_error_keeps_its_kind_and_several_name_the_entry() {
+fn link_errors_name_the_entry_and_a_single_one_keeps_its_kind() {
     let mut cut = link(r"C:\a.txt");
     cut.truncate(cut.len() - 4);
     let twice = LinkBuilder {
@@ -287,7 +287,12 @@ fn a_single_link_error_keeps_its_kind_and_several_name_the_entry() {
     );
     let mut items = run(vec![(AUTO, file)]).into_iter().filter_map(Result::err);
     let expected = parse_link(&cut).unwrap().errors.remove(0);
-    assert_eq!(items.next(), Some(expected.with_path(FPathBuf::from(AUTO))));
+    let single = items.next().unwrap();
+    assert_eq!(single.kind(), expected.kind());
+    assert_eq!(single.path().map(FPath::as_str), Some(AUTO));
+    let text = single.to_string();
+    assert!(text.contains("stream '1'"), "{text}");
+    assert!(text.contains(&expected.to_string()), "{text}");
     let several = items.next().unwrap().to_string();
     assert!(several.contains("stream '2': "), "{several}");
     assert!(items.next().is_none());
@@ -295,6 +300,27 @@ fn a_single_link_error_keeps_its_kind_and_several_name_the_entry() {
     let file = custom(&[tasks_category(&[twice])]);
     let several = errs(&run(vec![(CUSTOM, file)]));
     assert!(several[0].contains("entry 1: "), "{several:?}");
+}
+
+#[test]
+fn a_limit_among_other_link_errors_stays_a_limit() {
+    let both = LinkBuilder {
+        id_list: Some(vec![vec![3, 0, 0]; 300]),
+        extra: vec![block(0xA000_0001, &[]); 2],
+        ..Default::default()
+    }
+    .build();
+    let file = automatic(&[dest(1, TIME)], &[("1", &both)]);
+    let errors: Vec<_> = run(vec![(AUTO, file)])
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+    let limits: Vec<_> = errors.iter().filter(|e| e.limit().is_some()).collect();
+    assert_eq!((errors.len(), limits.len()), (2, 1), "{errors:?}");
+    for error in &errors {
+        assert!(error.to_string().contains("stream '1'"), "{error}");
+        assert_eq!(error.path().map(FPath::as_str), Some(AUTO));
+    }
 }
 
 #[test]

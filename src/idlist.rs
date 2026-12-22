@@ -24,6 +24,8 @@ pub struct IdList {
 impl IdList {
     /// The path the items spell; `None` without items. A bad item is the segment `<0x??>`, its
     /// class byte.
+    ///
+    /// Worked out while the list was read: editing [items](Self::items) does not change it.
     pub fn path(&self) -> Option<String> {
         (!self.items.is_empty()).then(|| self.path.clone())
     }
@@ -45,9 +47,13 @@ pub fn parse_id_list(data: &[u8]) -> IdList {
             break None;
         }
         if items.len() == MAX_ID_LIST_ITEMS {
-            break Some(corrupted(
-                used,
-                format!("more than {MAX_ID_LIST_ITEMS} items"),
+            let limit = LimitExceeded::EntriesPerContainer {
+                at: MAX_ID_LIST_ITEMS as u64 + 1,
+                max: MAX_ID_LIST_ITEMS as u64,
+            };
+            break Some(ForensicError::limit_exceeded(
+                "ID list items (MAX_ID_LIST_ITEMS)",
+                limit,
             ));
         }
         // A size that does not cover itself would never advance.

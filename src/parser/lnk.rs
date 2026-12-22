@@ -125,7 +125,7 @@ impl ArtifactParserFactory for LnkParserFactory {
         let acquisition = ctx.acquisition();
         // One file is read each time the pipeline asks for more.
         let records = files.into_iter().flat_map(move |found| {
-            let (record, error) = match read(fs.as_ref(), &found) {
+            let (record, errors) = match read(fs.as_ref(), &found) {
                 Ok((link, data)) => {
                     let source = store.register_source(SourceKey::Path(found.path.to_string()));
                     let provenance = source.mint(acquisition, Recovery::Allocated);
@@ -137,9 +137,9 @@ impl ArtifactParserFactory for LnkParserFactory {
                     fill(&mut record, fs.as_ref(), &found, &link, &data);
                     (Some(Ok(record)), damage("LNK", link.errors, &found, None))
                 }
-                Err(e) => (None, Some(e.with_path(found.path))),
+                Err(e) => (None, vec![e.with_path(found.path)]),
             };
-            record.into_iter().chain(error.map(Err))
+            record.into_iter().chain(errors.into_iter().map(Err))
         });
         Ok(ParserRun::pull(errors.into_iter().map(Err).chain(records)))
     }

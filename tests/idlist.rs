@@ -1,6 +1,7 @@
 mod common;
 
 use common::*;
+use forensic_rs::err::ErrorKind;
 use frnsc_shell::{MAX_ID_LIST_ITEMS, parse_id_list, push_segment};
 
 /// Claims five bytes, too few for a file entry.
@@ -84,7 +85,8 @@ fn item_cap() {
     let list = parse_id_list(&data);
     assert_eq!(list.items.len(), MAX_ID_LIST_ITEMS);
     assert_eq!(MAX_ID_LIST_ITEMS, 256);
-    assert!(list.error.is_some());
+    let error = list.error.unwrap();
+    assert_eq!(error.kind(), ErrorKind::LimitExceeded, "{error}");
     assert_eq!(list.used, 256 * users().len());
 
     let full = parse_id_list(&id_list(&vec![users(); 256]));

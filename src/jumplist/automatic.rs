@@ -14,6 +14,7 @@ use super::{
     ARTIFACT, ItemBudget, MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_SIZE, invalid, too_many_entries,
     too_many_items,
 };
+use crate::error::in_part;
 use crate::lnk::{MAX_LNK_SIZE, ShellLink, has_trailing_data, parse_link};
 
 pub(crate) const DEST_LIST: &str = "DestList";
@@ -224,7 +225,12 @@ impl Streams {
             .map_err(|error| failed(error.to_string()))?;
         let size = declared.min(allocated);
         if size > max as u64 {
-            return Err(failed(format!("{size} bytes, at most {max} are read")));
+            let limit = LimitExceeded::MaterializedBytes {
+                at: size,
+                max: max as u64,
+            };
+            let error = ForensicError::limit_exceeded(ARTIFACT, limit);
+            return Err(in_part(error, &format!("stream '{name}'")));
         }
         self.budget = self.budget.checked_sub(size).ok_or_else(|| {
             failed("not read: the streams are larger than the file, so sectors are shared".into())

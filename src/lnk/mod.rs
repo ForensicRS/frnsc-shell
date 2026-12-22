@@ -8,6 +8,7 @@ mod linkinfo;
 mod strings;
 mod target;
 
+use forensic_rs::err::ErrorKind;
 use forensic_rs::prelude::*;
 
 use crate::idlist::{IdList, parse_id_list};
@@ -122,9 +123,12 @@ fn read_id_list(data: &[u8], link: &mut ShellLink) -> ForensicResult<()> {
     let rest = r.remaining_slice();
     let bytes = rest.get(..size).unwrap_or(rest);
     let list = parse_id_list(bytes);
-    // The list keeps its own errors, which cannot be cloned: they are summed up here.
+    // The list keeps its own errors: they are summed up here. A limit stays one.
     if let Some(error) = &list.error {
-        link.errors.push(corrupted(at, error.to_string()));
+        link.errors.push(match error.kind() {
+            ErrorKind::LimitExceeded => error.clone().with_offset(at as u64),
+            _ => corrupted(at, error.to_string()),
+        });
     }
     let bad = list.items.iter().filter(|item| item.is_err()).count();
     if bad > 0 {

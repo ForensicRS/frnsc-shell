@@ -91,7 +91,7 @@ pub fn parse_custom(data: &[u8]) -> ForensicResult<CustomDestinations> {
         last_link: None,
         hidden: 0,
         hidden_in_last: 0,
-        cut_names: 0,
+        longest_name: 0,
         bad_names: 0,
         items: ItemBudget::default(),
         rereads_left: data.len() + MAX_JUMPLIST_SIZE,
@@ -129,12 +129,15 @@ pub fn parse_custom(data: &[u8]) -> ForensicResult<CustomDestinations> {
         );
         walk.list.errors.push(invalid(what));
     }
-    if walk.cut_names > 0 {
-        let what = format!(
-            "{} category name(s) cut to {MAX_CATEGORY_NAME} characters",
-            walk.cut_names
+    if walk.longest_name > MAX_CATEGORY_NAME {
+        let error = ForensicError::limit_exceeded(
+            "JumpList category name, cut to 260 characters",
+            LimitExceeded::MaterializedBytes {
+                at: 2 * walk.longest_name as u64,
+                max: 2 * MAX_CATEGORY_NAME as u64,
+            },
         );
-        walk.list.errors.push(invalid(what));
+        walk.list.errors.push(error);
     }
     if walk.bad_names > 0 {
         let what = format!("{} category name(s) not valid UTF-16", walk.bad_names);
@@ -161,7 +164,8 @@ struct Walk<'d> {
     /// Link headers inside the links before the last one, and inside the last one.
     hidden: usize,
     hidden_in_last: usize,
-    cut_names: usize,
+    /// The length of the longest category name, in UTF-16 units.
+    longest_name: usize,
     bad_names: usize,
     items: ItemBudget,
     /// The bytes left for reading carved links again, past the next header: the file's size
@@ -251,9 +255,7 @@ impl<'d> Walk<'d> {
         let count = count.first_chunk::<2>().copied().unwrap_or_default();
         let count = usize::from(u16::from_le_bytes(count));
         let (units, _) = self.take(2 * count, "category name")?.as_chunks::<2>();
-        if count > MAX_CATEGORY_NAME {
-            self.cut_names += 1;
-        }
+        self.longest_name = self.longest_name.max(count);
         let units = units.iter().map(|&unit| u16::from_le_bytes(unit));
         if char::decode_utf16(units.clone()).any(|c| c.is_err()) {
             self.bad_names += 1;
@@ -267,7 +269,7 @@ impl<'d> Walk<'d> {
     /// again in full, as the signature may be part of it, while the re-read budget lasts. The
     /// full read is kept if it reaches an end or gets further.
     fn carve(&mut self, from: usize) {
-        let (mut unreadable, mut cut) = (0, 0);
+        let (mut unreadable, mut cut) = (0, false);
         let mut next = find_header(self.data, from);
         while let Some(start) = next {
             if self.list.entries.len() == MAX_JUMPLIST_ENTRIES {
@@ -291,7 +293,7 @@ impl<'d> Walk<'d> {
                         given = window;
                     }
                     Some(_) => {}
-                    None => cut += 1,
+                    None => cut = true,
                 }
             }
             let Ok(link) = link else {
@@ -314,10 +316,16 @@ impl<'d> Walk<'d> {
             let what = format!("{unreadable} link header(s) with no readable link");
             self.list.errors.push(invalid(what));
         }
-        if cut > 0 {
-            let what =
-                format!("{cut} link(s) cut at the next link header: the re-read budget is spent");
-            self.list.errors.push(invalid(what));
+        if cut {
+            let max = (self.data.len() + MAX_JUMPLIST_SIZE) as u64;
+            let error = ForensicError::limit_exceeded(
+                "JumpList links cut at the next link header (re-read budget)",
+                LimitExceeded::ExpandedBytes {
+                    would_total: max + 1,
+                    max,
+                },
+            );
+            self.list.errors.push(error);
         }
     }
 

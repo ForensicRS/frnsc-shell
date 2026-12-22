@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`ShellLink`, at most `MAX_LNK_SIZE` = 16 MiB) and `is_link_header` recognises one. A damaged
   structure keeps what was read and is listed in `ShellLink::errors`. Offsets into a structure's
   own header, undersized declared sizes, `LinkInfo` strings over 32767 characters and bytes after
-  the ID list terminator are reported too.
+  the ID list terminator are reported too. The strings of one `LinkInfo` are read from no more
+  bytes than it has: offsets that share bytes are reported as a limit.
 - Shell link extra data (`ExtraData`, at most `MAX_EXTRA_BLOCKS` = 256 blocks): tracker
   (`Tracker::mac_address` for version 1 GUIDs), environment, icon environment, Darwin and known
   folder blocks; others are kept as signature and size. `ShellLink::size` now covers the extra
@@ -59,13 +60,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as attributes, a Jump List one with a child link per entry. What could not be read is in
   `lnk.errors` or `jumplist.errors` (at most 100 lines, then a count of the rest), `DestList`
   entries with no stream included. Probes go by content; the automatic destinations one reads only
-  the header and the directory. Files are read within the format's
+  the header and the directory, and takes a compound file only when these hold what a Jump List
+  does and nothing else, so that a `DestList` added to a document does not hide it from the
+  openers of its own format. Files are read within the format's
   limit and the resolver's `materialize_in_memory_limit`: with the default limits, a Jump List over
   32 MiB is not mounted as an object (`windows.jumplists` reads up to 64 MiB). The automatic
   destinations opener is `frnsc-jumplist-automatic-destinations`.
 - Provider hooks (`LnkHook`, `JumpListHook`): `[lnk]` below a link lists its fields,
   `[jumplist]` below a Jump List its entries, with `jumplist.errors` when part of it could not be
-  read. They read through the filesystem given to them, which must be the provider's own.
+  read. They read through the filesystem given to them, which must be the provider's own. The error
+  for a file that cannot be decoded says why; one for a file that cannot be read does not.
+- Every limit of this crate is an error of kind `LimitExceeded`. The parsers report a link's limits
+  apart from its damage, and name the stream or entry in every error about one.
+- The structs and enums of links and Jump Lists are `#[non_exhaustive]` (`ShellItem` and its
+  structs are not).
 - `CustomEntry::offset` and `CustomEntry::len`, the bytes a link was read from.
 
 ### Fixed

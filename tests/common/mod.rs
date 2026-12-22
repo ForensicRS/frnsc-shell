@@ -195,6 +195,37 @@ impl LinkInfoBuilder {
     }
 }
 
+/// A `LinkInfo` whose five strings are all the one run of `len` letters at its end.
+pub fn shared_strings(len: usize) -> Vec<u8> {
+    let (volume, network, run) = (0x1C, 0x2C, 0x40);
+    let size = run + len as u32 + 1;
+    let (to_run, label) = (run - network, run - volume);
+    let mut info = [
+        [size, 0x1C, 3, volume, run, network, run].as_slice(),
+        &[size - volume, 3, 0, label],
+        &[size - network, 1, to_run, to_run, 0],
+    ]
+    .concat()
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect::<Vec<u8>>();
+    info.resize(size as usize - 1, b'A');
+    info.push(0);
+    info
+}
+
+/// The bytes the strings of a `LinkInfo` take.
+pub fn string_bytes(info: &frnsc_shell::LinkInfo) -> usize {
+    let strings = [
+        &info.volume_label,
+        &info.local_base_path,
+        &info.common_path_suffix,
+        &info.net_name,
+        &info.device_name,
+    ];
+    strings.into_iter().flatten().map(String::len).sum()
+}
+
 /// A shell link up to its `StringData`; the flags follow from what is set.
 pub struct LinkBuilder {
     pub unicode: bool,

@@ -16,6 +16,7 @@ Apply the `forensic-rs-tool-review` skill (copied into `.claude/skills/`) to eve
 ## Module structure
 
 - `src/item.rs`: `ShellItem` and friends, `parse_shell_item`, known folders, FAT times.
+- `src/error.rs`: naming the part and the file in an error without changing its kind.
 - `src/idlist.rs`: `parse_id_list` (ITEMIDLIST walk) and `push_segment` (path joining).
 - `src/lnk/`: `parse_link` and `ShellLink`: `header.rs`, `linkinfo.rs`, `strings.rs`,
   `extra.rs` (extra data blocks), `target.rs` (target choice, anomalies).
@@ -30,7 +31,8 @@ Apply the `forensic-rs-tool-review` skill (copied into `.claude/skills/`) to eve
 ## Error handling
 
 Use `ForensicResult<T>`/`ForensicError`. Input is hostile: no `unsafe`, no panics, every
-count, offset and size checked. A damaged structure is an `Err`, never a silent gap.
+count, offset and size checked. A damaged structure is an `Err`, never a silent gap. A limit of
+ours is `ForensicError::limit_exceeded`, never a format error or `other`.
 
 ## Sources
 

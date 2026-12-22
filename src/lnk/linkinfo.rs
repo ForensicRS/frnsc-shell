@@ -20,8 +20,8 @@ const UNICODE_VOLUME_HEADER_SIZE: u32 = 0x14;
 /// The fields of a `CommonNetworkRelativeLink`, without and with the Unicode name offsets.
 const NETWORK_HEADER_SIZE: u32 = 0x14;
 const UNICODE_NETWORK_HEADER_SIZE: u32 = 0x1C;
-/// The most characters kept of one string, the longest path Windows takes. Offsets may overlap,
-/// so that a few of them could otherwise copy the whole link several times over.
+/// The most characters kept of one string, the longest path Windows takes. What all of them
+/// take is bounded by [Budget].
 const MAX_STRING: usize = 32_767;
 
 /// Where the target was. Of a string stored both as single bytes and as Unicode, the Unicode
@@ -58,11 +58,16 @@ pub(super) fn parse(
 ) -> (LinkInfo, SingleByte) {
     let mut info = LinkInfo::default();
     let mut single_byte = SingleByte::default();
+    let mut budget = Budget {
+        total: data.len(),
+        left: data.len(),
+    };
     let mut reader = Reader {
         data,
         at,
         min: HEADER_SIZE,
         errors,
+        budget: &mut budget,
     };
     let header_size = reader.u32(4).unwrap_or_default();
     if header_size == HEADER_SIZE || header_size >= UNICODE_HEADER_SIZE {
@@ -146,6 +151,13 @@ fn network_link(
     }
 }
 
+/// The bytes the strings may still be read from. Those of a sound `LinkInfo` do not overlap, so
+/// together they are no larger than it; a crafted one can point them all at the same bytes.
+struct Budget {
+    total: usize,
+    left: usize,
+}
+
 /// One structure of the `LinkInfo`, collecting what fails to read.
 struct Reader<'d, 'e> {
     data: &'d [u8],
@@ -154,6 +166,7 @@ struct Reader<'d, 'e> {
     /// The end of the structure's fields: nothing they point to starts before it.
     min: u32,
     errors: &'e mut Vec<ForensicError>,
+    budget: &'e mut Budget,
 }
 
 impl<'d> Reader<'d, '_> {
@@ -162,6 +175,34 @@ impl<'d> Reader<'d, '_> {
         self.errors
             .push(corrupted(position, format!("LinkInfo: {what}")));
         None
+    }
+
+    /// Reports a limit on the string at `offset`: `at` bytes where `max` are read.
+    fn limit(&mut self, offset: usize, what: &'static str, at: usize, max: usize) {
+        let limit = LimitExceeded::MaterializedBytes {
+            at: at as u64,
+            max: max as u64,
+        };
+        let position = self.at.saturating_add(offset);
+        let error = ForensicError::limit_exceeded(what, limit);
+        self.errors.push(error.with_offset(position as u64));
+    }
+
+    /// Takes the `size` bytes of the string at `offset` from the budget. `None`, and reported, if
+    /// they are not left.
+    fn spend(&mut self, offset: usize, size: usize) -> Option<()> {
+        let Budget { total, left } = *self.budget;
+        match left.checked_sub(size) {
+            Some(left) => {
+                self.budget.left = left;
+                Some(())
+            }
+            None => {
+                let what = "LinkInfo strings, which overlap";
+                self.limit(offset, what, total - left + size, total);
+                None
+            }
+        }
     }
 
     fn u32(&mut self, offset: usize) -> Option<u32> {
@@ -201,6 +242,7 @@ impl<'d> Reader<'d, '_> {
             at: self.at.saturating_add(offset),
             min: 0,
             errors: self.errors,
+            budget: self.budget,
         })
     }
 
@@ -224,31 +266,40 @@ impl<'d> Reader<'d, '_> {
     fn narrow(&mut self, offset: u32) -> Option<String> {
         let offset = self.target(offset)?;
         let rest = self.data.get(offset..).unwrap_or_default();
-        match rest.iter().take(MAX_STRING + 1).position(|&b| b == 0) {
-            Some(end) => Some(latin1(&rest[..end])),
-            None if rest.len() > MAX_STRING => {
-                let _: Option<()> = self.report(offset, "string over 32767 characters");
-                Some(latin1(&rest[..MAX_STRING]))
-            }
-            None => self.report(offset, "unterminated string"),
-        }
+        let end = rest.iter().take(MAX_STRING + 1).position(|&b| b == 0);
+        self.text(offset, rest, end, "unterminated string")
+            .map(latin1)
     }
 
     fn wide(&mut self, offset: u32) -> Option<String> {
         let offset = self.target(offset)?;
-        let mut units = self.data.get(offset..).unwrap_or_default();
-        let mut text = Vec::new();
-        while let Some((unit, rest)) = units.split_first_chunk::<2>() {
-            if *unit == [0, 0] {
-                return Some(String::from_utf16_lossy(&text));
+        let (units, _) = self.data.get(offset..).unwrap_or_default().as_chunks::<2>();
+        let end = units.iter().take(MAX_STRING + 1).position(|&u| u == [0; 2]);
+        let units = self.text(offset, units, end, "unterminated Unicode string")?;
+        let units: Vec<u16> = units.iter().map(|&u| u16::from_le_bytes(u)).collect();
+        Some(String::from_utf16_lossy(&units))
+    }
+
+    /// The characters of the string at `offset`: those of `rest` before its NUL, which is at
+    /// `end` if there is one in reach.
+    fn text<T>(
+        &mut self,
+        offset: usize,
+        rest: &'d [T],
+        end: Option<usize>,
+        unterminated: &str,
+    ) -> Option<&'d [T]> {
+        let width = size_of::<T>();
+        let (len, nul) = match end {
+            Some(end) => (end, 1),
+            None if rest.len() > MAX_STRING => {
+                let what = "LinkInfo string, cut to 32767 characters";
+                self.limit(offset, what, (MAX_STRING + 1) * width, MAX_STRING * width);
+                (MAX_STRING, 0)
             }
-            if text.len() == MAX_STRING {
-                let _: Option<()> = self.report(offset, "string over 32767 characters");
-                return Some(String::from_utf16_lossy(&text));
-            }
-            text.push(u16::from_le_bytes(*unit));
-            units = rest;
-        }
-        self.report(offset, "unterminated Unicode string")
+            None => return self.report(offset, unterminated),
+        };
+        self.spend(offset, (len + nul) * width)?;
+        rest.get(..len)
     }
 }

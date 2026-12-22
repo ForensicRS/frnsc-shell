@@ -1,6 +1,7 @@
 mod common;
 
 use common::*;
+use forensic_rs::err::ErrorKind;
 use forensic_rs::prelude::*;
 use frnsc_shell::{
     LinkInfo, LnkAnomaly, MAX_EXTRA_BLOCKS, MAX_LNK_SIZE, PathSource, ShellLink, Tracker,
@@ -304,50 +305,33 @@ fn offsets_into_a_header_invent_nothing() {
     let network = u32_at(&info, 20) as usize;
     let whole = with_info(info.clone()).link_info.unwrap();
 
-    let no_volume = LinkInfo {
-        drive_type: None,
-        volume_serial: None,
-        volume_label: None,
-        ..whole.clone()
-    };
+    let mut no_volume = whole.clone();
+    no_volume.drive_type = None;
+    no_volume.volume_serial = None;
+    no_volume.volume_label = None;
     rejects(&info, 12, &no_volume);
-    let no_network = LinkInfo {
-        net_name: None,
-        device_name: None,
-        ..whole.clone()
-    };
+    let mut no_network = whole.clone();
+    no_network.net_name = None;
+    no_network.device_name = None;
     rejects(&info, 20, &no_network);
     // A bad single-byte offset is reported; the Unicode string is still the value.
     rejects(&info, 16, &whole);
     rejects(&info, 24, &whole);
-    let no_label = LinkInfo {
-        volume_label: None,
-        ..whole.clone()
-    };
+    let mut no_label = whole.clone();
+    no_label.volume_label = None;
     rejects(&info, volume + 12, &no_label);
     // Without a net name offset, nothing says the Unicode names exist.
-    rejects(
-        &info,
-        network + 8,
-        &LinkInfo {
-            net_name: None,
-            device_name: Some("Z:".into()),
-            ..whole.clone()
-        },
-    );
+    let mut narrow_device = whole.clone();
+    narrow_device.net_name = None;
+    narrow_device.device_name = Some("Z:".into());
+    rejects(&info, network + 8, &narrow_device);
     rejects(&info, network + 12, &whole);
 
     let unicode = every_offset(true);
     let volume = u32_at(&unicode, 12) as usize;
-    let whole = with_info(unicode.clone()).link_info.unwrap();
-    rejects(
-        &unicode,
-        volume + 16,
-        &LinkInfo {
-            volume_label: None,
-            ..whole
-        },
-    );
+    let mut no_label = with_info(unicode.clone()).link_info.unwrap();
+    no_label.volume_label = None;
+    rejects(&unicode, volume + 16, &no_label);
 }
 
 #[test]
@@ -422,10 +406,36 @@ fn linkinfo_strings_are_capped() {
         for info in [narrow, wide] {
             let link = with_info(info.build());
             assert_eq!(link.errors.len(), errors, "{:?}", link.errors);
+            assert!(link.errors.iter().all(is_limit), "{:?}", link.errors);
             let read = link.link_info.unwrap().local_base_path.unwrap();
             assert_eq!(read, longest);
         }
     }
+}
+
+fn is_limit(error: &ForensicError) -> bool {
+    error.kind() == ErrorKind::LimitExceeded
+}
+
+/// Every string of the `LinkInfo` at the same bytes: they must not be kept once for each.
+#[test]
+fn linkinfo_strings_do_not_share_bytes() {
+    let info = shared_strings(30_000);
+    let size = info.len();
+    let link = with_info(info);
+    assert!(link.errors.iter().any(is_limit), "{:?}", link.errors);
+    let kept = string_bytes(&link.link_info.unwrap());
+    assert!((30_000..=size).contains(&kept), "{kept} of {size}");
+}
+
+#[test]
+fn too_many_shell_items_are_a_limit() {
+    let link = LinkBuilder {
+        id_list: Some(vec![vec![3, 0, 0]; 300]),
+        ..Default::default()
+    };
+    let link = parse_link(&link.build()).unwrap();
+    assert!(link.errors.iter().any(is_limit), "{:?}", link.errors);
 }
 
 #[test]

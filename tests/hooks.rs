@@ -10,7 +10,7 @@ use forensic_rs::capabilities::{
 };
 use forensic_rs::prelude::*;
 use forensic_rs::utils::testing::InMemoryVirtualFileSystem;
-use frnsc_shell::{JumpListHook, LnkHook};
+use frnsc_shell::{JumpListHook, LnkHook, MAX_LNK_SIZE};
 
 const AUTO: &str = "x/5f7b5f1e01b83767.automaticDestinations-ms";
 const CUSTOM: &str = "x/9b9cdc69c1c24e2b.customDestinations-ms";
@@ -247,6 +247,29 @@ fn a_cancelled_request_stops() {
     assert_eq!(error.kind, CapabilityErrorKind::Cancelled);
 }
 
+#[test]
+fn a_file_that_cannot_be_decoded_says_why() {
+    // Its first bytes are a link's, the rest is past the limit.
+    let mut huge = link(r"C:\a.txt");
+    huge.resize(MAX_LNK_SIZE + 1, 0);
+    // A compound file signature and nothing else.
+    let mut empty = automatic();
+    empty.truncate(64);
+    let fs: Arc<dyn FileSystem> = Arc::new(
+        InMemoryVirtualFileSystem::new()
+            .with_file("x/huge.lnk", huge)
+            .with_file(AUTO, empty),
+    );
+    let provider = hooked(fs.clone(), fs);
+    let error = read(&provider, r"x/huge.lnk\[lnk]\file.path").unwrap_err();
+    assert_eq!(error.kind, CapabilityErrorKind::Unavailable);
+    let limit = MAX_LNK_SIZE.to_string();
+    assert!(error.to_string().contains(&limit), "{error}");
+    let error = read(&provider, &format!(r"{AUTO}\[jumplist]\0\file.path")).unwrap_err();
+    assert_ne!(error.kind, CapabilityErrorKind::NotFound);
+    assert!(!error.to_string().ends_with("operation failed"), "{error}");
+}
+
 /// Every path but those of links and Jump Lists.
 struct NoArtifacts;
 
@@ -263,14 +286,27 @@ impl AccessPolicy for NoArtifacts {
     }
 }
 
+struct Everything;
+
+impl AccessPolicy for Everything {
+    fn evaluate(&self, _: &AccessContext, _: &AccessRequest<'_>) -> AccessDecision {
+        AccessDecision::Allow
+    }
+}
+
 #[test]
 fn a_denied_filesystem_is_refused() {
-    let denied: Arc<dyn FileSystem> = Arc::new(AuthorizedVirtualFileSystem::new(
-        fs(),
-        Arc::new(NoArtifacts),
-        AccessContext::new("analyst", "tenant"),
-        "evidence",
-    ));
+    fn guarded(policy: impl AccessPolicy + 'static) -> Arc<dyn FileSystem> {
+        Arc::new(AuthorizedVirtualFileSystem::new(
+            fs(),
+            Arc::new(policy),
+            AccessContext::new("analyst", "tenant"),
+            "evidence",
+        ))
+    }
+    let token = CancellationToken::new();
+    let denied = guarded(NoArtifacts);
+    let allowed = guarded(Everything);
     let paths = [
         r"x/a.LNK\[lnk]\file.path".to_string(),
         format!(r"{AUTO}\[jumplist]\0\file.path"),
@@ -281,7 +317,23 @@ fn a_denied_filesystem_is_refused() {
         hooked(fs(), denied.clone()),
     ] {
         for path in &paths {
-            assert!(read(&provider, path).is_err(), "{path}");
+            let errors = [
+                read(&provider, path).unwrap_err(),
+                provider.children(path, &token).unwrap_err(),
+                provider.metadata(path, &token).unwrap_err(),
+            ];
+            for error in errors {
+                assert_ne!(error.kind, CapabilityErrorKind::NotFound, "{path}: {error}");
+                // The refusal does not say more than the caller asked about.
+                assert!(!error.to_string().contains("x/"), "{path}: {error}");
+            }
         }
+    }
+    // The same paths, allowed: the policy is what refuses above.
+    let provider = hooked(allowed.clone(), allowed);
+    for path in &paths {
+        assert!(read(&provider, path).is_ok(), "{path}");
+        assert!(provider.children(path, &token).is_ok(), "{path}");
+        assert!(provider.metadata(path, &token).is_ok(), "{path}");
     }
 }

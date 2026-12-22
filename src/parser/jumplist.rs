@@ -7,6 +7,7 @@ use forensic_rs::prelude::*;
 
 use super::find::{Found, Selection, find};
 use super::record::{artifact_fields, damage, link_fields, set_anomalies, set_target, set_text};
+use crate::error::in_file;
 use crate::jumplist::{
     AutomaticEntry, Category, DestEntry, MAX_JUMPLIST_SIZE, NoLink, parse_automatic, parse_custom,
 };
@@ -156,15 +157,13 @@ impl ArtifactParserFactory for JumpListParserFactory {
                 Err(e) => (Vec::new(), vec![e]),
             };
             let path = found.path.clone();
-            let errors = errors
-                .into_iter()
-                .map(move |e| Err(e.with_path(path.clone())));
+            let errors = errors.into_iter().map(move |e| Err(in_file(e, &path)));
             // Registered with the first record: a file that gives none is no source.
             let store = store.clone();
             let mut source = None;
             let host = host.clone();
             let records = list.into_iter().flat_map(move |entry| {
-                let (record, error) = match entry {
+                let (record, errors) = match entry {
                     Ok(entry) => {
                         let source = source.get_or_insert_with(|| {
                             store.register_source(SourceKey::Path(found.path.to_string()))
@@ -181,12 +180,12 @@ impl ArtifactParserFactory for JumpListParserFactory {
                         );
                         fill(&mut record, &found, &entry);
                         let errors = entry.link.map(|link| link.errors).unwrap_or_default();
-                        let error = damage("JumpList", errors, &found, Some(&entry.name));
-                        (Some(Ok(record)), error)
+                        let errors = damage("JumpList", errors, &found, Some(&entry.name));
+                        (Some(Ok(record)), errors)
                     }
-                    Err(e) => (None, Some(e.with_path(found.path.clone()))),
+                    Err(e) => (None, vec![in_file(e, &found.path)]),
                 };
-                record.into_iter().chain(error.map(Err))
+                record.into_iter().chain(errors.into_iter().map(Err))
             });
             errors.chain(records)
         });
@@ -220,13 +219,23 @@ enum Origin {
     },
 }
 
-/// The list in the file, of the kind its name says, or else its content.
-pub(crate) fn read(fs: &dyn FileSystem, path: &FPathBuf) -> ForensicResult<JumpList> {
+/// The list in the file.
+fn read(fs: &dyn FileSystem, path: &FPathBuf) -> ForensicResult<JumpList> {
+    decode(load(fs, path)?, path)
+}
+
+/// The file's bytes, one more than a Jump List may have at most.
+pub(crate) fn load(fs: &dyn FileSystem, path: &FPathBuf) -> ForensicResult<Vec<u8>> {
     let mut data = Vec::new();
     // One byte more than a Jump List may have, for the readers to refuse.
     fs.open(path.as_path())?
         .take(MAX_JUMPLIST_SIZE as u64 + 1)
         .read_to_end(&mut data)?;
+    Ok(data)
+}
+
+/// The list in `data`, of the kind the file's name says, or else its content.
+pub(crate) fn decode(data: Vec<u8>, path: &FPathBuf) -> ForensicResult<JumpList> {
     let automatic = match named(path) {
         Some((automatic, _)) => automatic,
         None => data.starts_with(&CFB_SIGNATURE),

@@ -1,9 +1,11 @@
 //! The record fields both parsers fill.
 
 use forensic_rs::dictionary;
+use forensic_rs::err::ErrorKind;
 use forensic_rs::prelude::*;
 
 use super::find::Found;
+use crate::error::{in_file, in_part};
 use crate::lnk::{LnkAnomaly, PathSource, ShellLink, has_trailing_data};
 
 /// Where the record comes from: the artifact's path, how it was found and whose profile it is in.
@@ -92,27 +94,38 @@ pub(super) fn set_target(data: &mut ForensicData, path: String, source: PathSour
     data.set("lnk.path_source", source.as_str());
 }
 
-/// Everything the reader could not read of one link, as one error: a single one as it is, so
-/// that its kind is kept, and several joined, after `name` when the file has several links.
+/// Everything the reader could not read of one link, each error with its file and, when the file
+/// has several links, `name`. A limit of ours is an error of its own, so that it does not pass for
+/// damage; the rest is one error, which keeps its kind if it is alone.
 pub(super) fn damage(
     artifact: &'static str,
-    mut errors: Vec<ForensicError>,
+    errors: Vec<ForensicError>,
     found: &Found,
     name: Option<&str>,
-) -> Option<ForensicError> {
-    let error = match errors.len() {
-        0 | 1 => errors.pop()?,
-        _ => {
-            let all: Vec<String> = errors.iter().map(ToString::to_string).collect();
-            let all = all.join("; ");
-            let what = match name {
-                Some(name) => format!("{name}: {all}"),
-                None => all,
-            };
-            ForensicError::other(artifact, what)
-        }
+) -> Vec<ForensicError> {
+    let (limits, mut damage): (Vec<_>, Vec<_>) = errors
+        .into_iter()
+        .partition(|error| error.kind() == ErrorKind::LimitExceeded);
+    let named = |error| match name {
+        Some(name) => in_part(error, name),
+        None => error,
     };
-    Some(error.with_path(found.path.clone()))
+    let joined = if damage.len() > 1 {
+        let all: Vec<String> = damage.iter().map(ToString::to_string).collect();
+        let all = all.join("; ");
+        let what = match name {
+            Some(name) => format!("{name}: {all}"),
+            None => all,
+        };
+        Some(ForensicError::other(artifact, what))
+    } else {
+        damage.pop().map(named)
+    };
+    joined
+        .into_iter()
+        .chain(limits.into_iter().map(named))
+        .map(|error| in_file(error, &found.path))
+        .collect()
 }
 
 /// `lnk.anomalies`, absent when there are none.

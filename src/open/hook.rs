@@ -19,7 +19,7 @@ use forensic_rs::prelude::*;
 
 use super::format::{link_attributes, set_errors};
 use crate::lnk::{MAX_LNK_SIZE, is_link_header, parse_link};
-use crate::parser::jumplist::{CFB_SIGNATURE, app_id, entry_fields, read};
+use crate::parser::jumplist::{CFB_SIGNATURE, app_id, decode, entry_fields, load};
 
 /// The header of a custom destinations file: its version, 2, then two more numbers.
 const CUSTOM_HEADER_SIZE: usize = 12;
@@ -55,7 +55,7 @@ impl LnkHook {
         not_cancelled(cancellation)?;
         let data = self.read_file(path).map_err(failed)?;
         not_cancelled(cancellation)?;
-        let link = parse_link(&data).map_err(failed)?;
+        let link = parse_link(&data).map_err(undecodable)?;
         Ok(link_attributes(&link, &data, path.to_string()))
     }
 
@@ -150,7 +150,9 @@ impl JumpListHook {
     fn list(&self, path: &str, cancellation: &CancellationToken) -> CapabilityResult<List> {
         not_cancelled(cancellation)?;
         let path = FPathBuf::from(path);
-        let list = read(self.fs.as_ref(), &path).map_err(failed)?;
+        let data = load(self.fs.as_ref(), &path).map_err(failed)?;
+        not_cancelled(cancellation)?;
+        let list = decode(data, &path).map_err(undecodable)?;
         not_cancelled(cancellation)?;
         let mut errors = list.errors;
         let mut entries = Vec::new();
@@ -338,9 +340,16 @@ fn not_found() -> CapabilityError {
     CapabilityError::new(CapabilityErrorKind::NotFound, "virtual resource not found")
 }
 
-/// The backend's message stays behind: it names paths a requester may not see.
+/// For a file that could not be read. The backend's message stays behind: it names paths a
+/// requester may not see.
 fn failed(error: ForensicError) -> CapabilityError {
     CapabilityError::from_forensic(&error, "shell link or Jump List")
+}
+
+/// For bytes that were read and could not be decoded: the decoder's message, which knows no path,
+/// says why and names the limit when it was one.
+fn undecodable(error: ForensicError) -> CapabilityError {
+    CapabilityError::new(failed(error.clone()).kind, error.to_string())
 }
 
 fn not_cancelled(cancellation: &CancellationToken) -> CapabilityResult<()> {

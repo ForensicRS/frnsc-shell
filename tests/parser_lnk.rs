@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
+use forensic_rs::err::ErrorKind;
 use forensic_rs::inventory::{EntryKind, InventoryEntry, InventoryWriter, MemoryInventory};
 use forensic_rs::prelude::*;
 use forensic_rs::traits::registry::RegValue;
@@ -413,6 +414,8 @@ fn a_folder_too_deep_to_walk_is_an_err() {
     let errors = errs(&items);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].contains("32"), "{errors:?}");
+    let error = items.iter().find_map(|i| i.as_ref().err()).unwrap();
+    assert_eq!(error.kind(), ErrorKind::LimitExceeded, "{error}");
 }
 
 /// A version 1 GUID, as stored, whose node is 00:11:22:33:44:55.

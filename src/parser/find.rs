@@ -204,8 +204,14 @@ pub(crate) fn find(
                     under(&this, root) && depth(&this) <= depth(root) + MAX_DEPTH as usize
                 });
                 if !listed {
-                    let what = "not searched: more than 32 folders deep";
-                    errors.push(wrong_kind(what, path));
+                    let error = ForensicError::limit_exceeded(
+                        "folder not searched",
+                        LimitExceeded::NestingDepth {
+                            at: MAX_DEPTH + 1,
+                            max: MAX_DEPTH,
+                        },
+                    );
+                    errors.push(error.with_path(path));
                 }
             }
         }

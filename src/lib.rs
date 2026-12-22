@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod error;
 mod idlist;
 mod item;
 mod jumplist;

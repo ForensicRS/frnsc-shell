@@ -2,13 +2,14 @@ mod common;
 
 use common::{
     Dest, LNK_CLASS, LinkBuilder, cfb, custom, destlist, dir_entry, known_category, named_category,
-    tasks_category,
+    shared_strings, string_bytes, tasks_category,
 };
+use forensic_rs::err::ErrorKind;
 use forensic_rs::prelude::*;
 use frnsc_shell::{
     AutomaticDestinations, AutomaticEntry, Category, CustomDestinations, CustomEntry,
-    MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_ITEMS, MAX_JUMPLIST_SIZE, parse_automatic, parse_custom,
-    parse_destlist,
+    MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_ITEMS, MAX_JUMPLIST_SIZE, MAX_LNK_SIZE, parse_automatic,
+    parse_custom, parse_destlist,
 };
 
 const TIME: u64 = 133_000_000_000_000_000;
@@ -327,6 +328,55 @@ fn a_stream_that_cannot_be_read() {
     let first = list.entries[0].as_ref().unwrap();
     assert!(first.dest.is_some() && first.link.is_none());
     assert!(list.entries[1].is_err());
+}
+
+#[test]
+fn a_link_stream_over_the_limit_is_a_limit_error_naming_it() {
+    // Stream `1` of [cfb_4096], one byte over: sectors 3 to 4099, then four more FAT sectors.
+    let mut file = cfb_4096();
+    let end = 3 + MAX_LNK_SIZE as u32 / 4096 + 1;
+    let mut fat: Vec<u32> = (1..=5 * 1024).collect();
+    fat[0] = 0xFFFF_FFFD;
+    fat[2] = 0xFFFF_FFFE;
+    fat[end as usize - 1] = 0xFFFF_FFFE;
+    fat[end as usize..].fill(u32::MAX);
+    fat[end as usize..end as usize + 4].fill(0xFFFF_FFFD);
+    let fat: Vec<u8> = fat.into_iter().flat_map(u32::to_le_bytes).collect();
+    file.resize((end as usize + 1) * 4096, 0);
+    file[4096..8192].copy_from_slice(&fat[..4096]);
+    file.extend(&fat[4096..]);
+    file[44..48].copy_from_slice(&5u32.to_le_bytes());
+    for i in 0..4 {
+        let at = 80 + 4 * i as usize;
+        file[at..at + 4].copy_from_slice(&(end + i).to_le_bytes());
+    }
+    let at = dir_entry(&file, "1");
+    file[at + 116..at + 120].copy_from_slice(&3u32.to_le_bytes());
+    file[at + 120..at + 128].copy_from_slice(&(MAX_LNK_SIZE as u64 + 1).to_le_bytes());
+
+    let list = parse_automatic(file).unwrap();
+    let error = list.entries[0].as_ref().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::LimitExceeded, "{error}");
+    assert!(error.to_string().contains("stream '1'"), "{error}");
+}
+
+/// Links whose `LinkInfo` strings all point at one long run.
+#[test]
+fn strings_kept_of_a_custom_list_are_bounded_by_its_size() {
+    let shared = LinkBuilder {
+        link_info: Some(shared_strings(32_000)),
+        ..Default::default()
+    };
+    let data = custom(&[tasks_category(&vec![shared.build(); 40])]);
+    let list = parse_custom(&data).unwrap();
+    assert_eq!(list.entries.len(), 40);
+    let mut total = 0;
+    for entry in &list.entries {
+        let errors = &entry.link.errors;
+        assert!(errors.iter().any(|e| e.limit().is_some()), "{errors:?}");
+        total += string_bytes(entry.link.link_info.as_ref().unwrap());
+    }
+    assert!(total <= data.len(), "{total} of {}", data.len());
 }
 
 #[test]
@@ -677,11 +727,9 @@ fn long_category_names_are_cut_and_counted() {
     assert_eq!(list.categories, [cut.clone(), cut.clone()]);
     assert_eq!(list.entries[1].category, Some(cut));
     assert_eq!(list.errors.len(), 1, "{:?}", list.errors);
-    assert!(
-        said(&list.errors, "2 category name(s)"),
-        "{:?}",
-        list.errors
-    );
+    let error = &list.errors[0];
+    assert_eq!(error.kind(), ErrorKind::LimitExceeded, "{error}");
+    assert!(error.to_string().contains("category name"), "{error}");
 }
 
 #[test]
@@ -755,7 +803,9 @@ fn carved_links_do_not_share_bytes() {
     };
     let total: usize = list.entries.iter().map(kept).sum();
     assert!(total <= data.len(), "{total}");
-    assert!(said(&list.errors, "re-read budget"), "{:?}", list.errors);
+    let reread = |e: &&ForensicError| e.to_string().contains("re-read budget");
+    let error = list.errors.iter().find(reread).expect("the budget error");
+    assert_eq!(error.kind(), ErrorKind::LimitExceeded, "{error}");
 }
 
 /// A carved link whose name holds a link header: nothing after it may be lost.
