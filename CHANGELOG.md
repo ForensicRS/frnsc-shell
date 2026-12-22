@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ArchiveEntry`), moved from `frnsc-winreg-activity`. `ShellItem::is_absolute` is now public.
 - ID lists: `parse_id_list` (`IdList`, at most `MAX_ID_LIST_ITEMS` = 256 items; a bad item does
   not hide the others) and `push_segment` for path joining.
+- Shell links: `parse_link` reads the header, ID list, LinkInfo and strings of a `.lnk`
+  (`ShellLink`, at most `MAX_LNK_SIZE` = 16 MiB) and `is_link_header` recognises one. A damaged
+  structure keeps what was read and is listed in `ShellLink::errors`. Extra data blocks are not
+  read yet.
 
 ### Fixed
 

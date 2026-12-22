@@ -5,6 +5,11 @@
 
 mod idlist;
 mod item;
+mod lnk;
 
 pub use idlist::{IdList, MAX_ID_LIST_ITEMS, parse_id_list, push_segment};
 pub use item::{ArchiveEntry, FileEntry, NetworkLocation, ShellItem, parse_shell_item};
+pub use lnk::{
+    ExtraData, LinkHeader, LinkInfo, MAX_LNK_SIZE, ShellLink, StringData, is_link_header,
+    parse_link,
+};

@@ -108,3 +108,182 @@ pub fn id_list(items: &[Vec<u8>]) -> Vec<u8> {
     data.extend_from_slice(&[0, 0]);
     data
 }
+
+/// Single-byte text and its NUL.
+fn latin1z(s: &str) -> Vec<u8> {
+    s.chars().chain(['\0']).map(|c| c as u8).collect()
+}
+
+/// Appends `data` to `structure` and stores where it starts in the `u32` at `field`.
+fn place(structure: &mut Vec<u8>, field: usize, data: &[u8]) {
+    let at = structure.len() as u32;
+    structure[field..field + 4].copy_from_slice(&at.to_le_bytes());
+    structure.extend_from_slice(data);
+}
+
+fn set_size(mut structure: Vec<u8>) -> Vec<u8> {
+    let size = structure.len() as u32;
+    structure[0..4].copy_from_slice(&size.to_le_bytes());
+    structure
+}
+
+/// A `VolumeID`; a `unicode` label is announced by the label offset `0x14`.
+pub fn volume_id(drive_type: u32, serial: u32, label: &str, unicode: bool) -> Vec<u8> {
+    let mut v = vec![0; if unicode { 20 } else { 16 }];
+    v[4..8].copy_from_slice(&drive_type.to_le_bytes());
+    v[8..12].copy_from_slice(&serial.to_le_bytes());
+    if unicode {
+        v[12..16].copy_from_slice(&0x14u32.to_le_bytes());
+        place(&mut v, 16, &utf16z(label));
+    } else {
+        place(&mut v, 12, &latin1z(label));
+    }
+    set_size(v)
+}
+
+/// A `CommonNetworkRelativeLink`, with Unicode names too when `unicode` has them.
+pub fn network_link(net: &str, device: Option<&str>, unicode: Option<(&str, &str)>) -> Vec<u8> {
+    let mut n = vec![0; if unicode.is_some() { 28 } else { 20 }];
+    let flags = 2 | u32::from(device.is_some()); // ValidNetType, ValidDevice
+    n[4..8].copy_from_slice(&flags.to_le_bytes());
+    n[16..20].copy_from_slice(&0x0002_0000u32.to_le_bytes()); // WNNC_NET_LANMAN
+    place(&mut n, 8, &latin1z(net));
+    if let Some(device) = device {
+        place(&mut n, 12, &latin1z(device));
+    }
+    if let Some((net, device)) = unicode {
+        place(&mut n, 20, &utf16z(net));
+        place(&mut n, 24, &utf16z(device));
+    }
+    set_size(n)
+}
+
+#[derive(Default)]
+pub struct LinkInfoBuilder {
+    pub volume: Option<Vec<u8>>,
+    pub local_base_path: Option<&'static str>,
+    pub network: Option<Vec<u8>>,
+    pub suffix: &'static str,
+    /// Local base path and suffix, which makes the header `0x24` bytes.
+    pub unicode: Option<(&'static str, &'static str)>,
+}
+
+impl LinkInfoBuilder {
+    pub fn build(&self) -> Vec<u8> {
+        let header = if self.unicode.is_some() { 0x24 } else { 0x1C };
+        let mut info = vec![0; header];
+        info[4..8].copy_from_slice(&(header as u32).to_le_bytes());
+        let flags = u32::from(self.volume.is_some()) | u32::from(self.network.is_some()) << 1;
+        info[8..12].copy_from_slice(&flags.to_le_bytes());
+        if let Some(volume) = &self.volume {
+            place(&mut info, 12, volume);
+        }
+        if let Some(path) = self.local_base_path {
+            place(&mut info, 16, &latin1z(path));
+        }
+        if let Some(network) = &self.network {
+            place(&mut info, 20, network);
+        }
+        place(&mut info, 24, &latin1z(self.suffix));
+        if let Some((path, suffix)) = self.unicode {
+            if self.local_base_path.is_some() {
+                place(&mut info, 28, &utf16z(path));
+            }
+            place(&mut info, 32, &utf16z(suffix));
+        }
+        set_size(info)
+    }
+}
+
+/// A shell link up to its `StringData`; the flags follow from what is set.
+pub struct LinkBuilder {
+    pub unicode: bool,
+    pub attributes: u32,
+    /// Creation, access and write FILETIMEs.
+    pub times: [u64; 3],
+    pub file_size: u32,
+    pub icon_index: i32,
+    pub show_command: u32,
+    pub hotkey: u16,
+    /// The items of the `LinkTargetIDList`.
+    pub id_list: Option<Vec<Vec<u8>>>,
+    pub link_info: Option<Vec<u8>>,
+    pub name: Option<&'static str>,
+    pub relative_path: Option<&'static str>,
+    pub working_dir: Option<&'static str>,
+    pub arguments: Option<&'static str>,
+    pub icon_location: Option<&'static str>,
+}
+
+impl Default for LinkBuilder {
+    fn default() -> Self {
+        Self {
+            unicode: true,
+            attributes: 0x20,
+            times: [0; 3],
+            file_size: 0,
+            icon_index: 0,
+            show_command: 1,
+            hotkey: 0,
+            id_list: None,
+            link_info: None,
+            name: None,
+            relative_path: None,
+            working_dir: None,
+            arguments: None,
+            icon_location: None,
+        }
+    }
+}
+
+impl LinkBuilder {
+    pub fn build(&self) -> Vec<u8> {
+        let strings = [
+            self.name,
+            self.relative_path,
+            self.working_dir,
+            self.arguments,
+            self.icon_location,
+        ];
+        let mut flags = u32::from(self.id_list.is_some())
+            | u32::from(self.link_info.is_some()) << 1
+            | u32::from(self.unicode) << 7;
+        for (bit, string) in strings.iter().enumerate() {
+            flags |= u32::from(string.is_some()) << (bit + 2);
+        }
+        let mut link = 0x4Cu32.to_le_bytes().to_vec();
+        // {00021401-0000-0000-C000-000000000046}
+        link.extend_from_slice(&[1, 0x14, 2, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+        link.extend_from_slice(&flags.to_le_bytes());
+        link.extend_from_slice(&self.attributes.to_le_bytes());
+        for time in self.times {
+            link.extend_from_slice(&time.to_le_bytes());
+        }
+        link.extend_from_slice(&self.file_size.to_le_bytes());
+        link.extend_from_slice(&self.icon_index.to_le_bytes());
+        link.extend_from_slice(&self.show_command.to_le_bytes());
+        link.extend_from_slice(&self.hotkey.to_le_bytes());
+        link.resize(0x4C, 0);
+        if let Some(items) = &self.id_list {
+            let list = id_list(items);
+            link.extend_from_slice(&(list.len() as u16).to_le_bytes());
+            link.extend_from_slice(&list);
+        }
+        if let Some(info) = &self.link_info {
+            link.extend_from_slice(info);
+        }
+        for string in strings.into_iter().flatten() {
+            let count = string.chars().count();
+            if self.unicode {
+                let text = utf16z(string);
+                let units = text.len() / 2 - 1;
+                link.extend_from_slice(&(units as u16).to_le_bytes());
+                link.extend_from_slice(&text[..units * 2]);
+            } else {
+                link.extend_from_slice(&(count as u16).to_le_bytes());
+                link.extend_from_slice(&latin1z(string)[..count]);
+            }
+        }
+        link
+    }
+}
