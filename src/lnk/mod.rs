@@ -112,6 +112,13 @@ fn read_id_list(data: &[u8], link: &mut ShellLink) -> ForensicResult<()> {
         link.errors
             .push(corrupted(at, format!("{bad} unreadable shell item(s)")));
     }
+    if list.error.is_none() && list.used < size {
+        let hidden = size - list.used;
+        link.errors.push(corrupted(
+            at,
+            format!("{hidden} bytes after the ID list terminator"),
+        ));
+    }
     link.id_list = Some(list);
     if bytes.len() < size {
         return Err(cut(at, "LinkTargetIDList", size, bytes.len()));

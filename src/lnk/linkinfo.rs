@@ -12,6 +12,17 @@ const UNICODE_HEADER_SIZE: u32 = 0x24;
 /// A label or net name offset past this one announces Unicode offsets.
 const ANSI_ONLY_OFFSET: u32 = 0x14;
 const VALID_DEVICE: u32 = 0x1;
+/// The header before the Unicode offsets, where no string or structure can start.
+const HEADER_SIZE: u32 = 0x1C;
+/// The fields of a `VolumeID`, without and with the Unicode label offset.
+const VOLUME_HEADER_SIZE: u32 = 0x10;
+const UNICODE_VOLUME_HEADER_SIZE: u32 = 0x14;
+/// The fields of a `CommonNetworkRelativeLink`, without and with the Unicode name offsets.
+const NETWORK_HEADER_SIZE: u32 = 0x14;
+const UNICODE_NETWORK_HEADER_SIZE: u32 = 0x1C;
+/// The most characters kept of one string, the longest path Windows takes. Offsets may overlap,
+/// so that a few of them could otherwise copy the whole link several times over.
+const MAX_STRING: usize = 32_767;
 
 /// Where the target was. Of a string stored both as single bytes and as Unicode, the Unicode
 /// one is kept.
@@ -33,8 +44,18 @@ pub struct LinkInfo {
 /// into the link. What cannot be read is left out and pushed to `errors`.
 pub(super) fn parse(data: &[u8], at: usize, errors: &mut Vec<ForensicError>) -> LinkInfo {
     let mut info = LinkInfo::default();
-    let mut reader = Reader { data, at, errors };
+    let mut reader = Reader {
+        data,
+        at,
+        min: HEADER_SIZE,
+        errors,
+    };
     let header_size = reader.u32(4).unwrap_or_default();
+    if header_size == HEADER_SIZE || header_size >= UNICODE_HEADER_SIZE {
+        reader.min = header_size;
+    } else {
+        let _: Option<()> = reader.report(4, "header size");
+    }
     let flags = reader.u32(8).unwrap_or_default();
     let unicode = header_size >= UNICODE_HEADER_SIZE;
 
@@ -62,11 +83,19 @@ fn volume_id(info: &mut Reader<'_, '_>, offset: u32, out: &mut LinkInfo) {
     let Some(mut volume) = info.nested(offset) else {
         return;
     };
+    if volume.data.len() <= VOLUME_HEADER_SIZE as usize {
+        let _: Option<()> = volume.report(0, "VolumeID size");
+    }
+    volume.min = VOLUME_HEADER_SIZE;
     out.drive_type = volume.u32(4);
     out.volume_serial = volume.u32(8);
     out.volume_label = match volume.u32(12) {
         Some(ANSI_ONLY_OFFSET) => {
+            volume.min = UNICODE_VOLUME_HEADER_SIZE;
             let wide = volume.u32(16);
+            if wide == Some(0) {
+                let _: Option<()> = volume.report(16, "no Unicode label offset");
+            }
             volume.string(None, wide)
         }
         narrow => volume.string(narrow, None),
@@ -78,9 +107,17 @@ fn network_link(info: &mut Reader<'_, '_>, offset: u32, out: &mut LinkInfo) {
     let Some(mut network) = info.nested(offset) else {
         return;
     };
+    if network.data.len() < NETWORK_HEADER_SIZE as usize {
+        let _: Option<()> = network.report(0, "network structure size");
+    }
     let flags = network.u32(4).unwrap_or_default();
     let net = network.u32(8);
     let unicode = net.is_some_and(|offset| offset > ANSI_ONLY_OFFSET);
+    network.min = if unicode {
+        UNICODE_NETWORK_HEADER_SIZE
+    } else {
+        NETWORK_HEADER_SIZE
+    };
     let wide = if unicode { network.u32(20) } else { None };
     out.net_name = network.string(net, wide);
     if flags & VALID_DEVICE != 0 {
@@ -95,6 +132,8 @@ struct Reader<'d, 'e> {
     data: &'d [u8],
     /// Where `data` starts in the link, for error positions.
     at: usize,
+    /// The end of the structure's fields: nothing they point to starts before it.
+    min: u32,
     errors: &'e mut Vec<ForensicError>,
 }
 
@@ -113,9 +152,18 @@ impl<'d> Reader<'d, '_> {
         }
     }
 
+    /// `offset` as an index, unless it points back into the structure's own fields.
+    fn target(&mut self, offset: u32) -> Option<usize> {
+        if offset < self.min {
+            let what = format!("offset {offset:#x} inside the header");
+            return self.report(0, &what);
+        }
+        Some(offset as usize)
+    }
+
     /// The structure at `offset`, cut to the size it starts with.
     fn nested(&mut self, offset: u32) -> Option<Reader<'d, '_>> {
-        let offset = offset as usize;
+        let offset = self.target(offset)?;
         let Some(data) = self.data.get(offset..).filter(|d| !d.is_empty()) else {
             return self.report(offset, "structure offset past the end");
         };
@@ -132,30 +180,50 @@ impl<'d> Reader<'d, '_> {
         Some(Reader {
             data,
             at: self.at.saturating_add(offset),
+            min: 0,
             errors: self.errors,
         })
     }
 
-    /// The Unicode string at `wide`, else the single-byte one at `narrow`. A zero or missing
-    /// offset means no string.
+    /// The Unicode string at `wide`, else the single-byte one at `narrow`. Both are checked.
+    /// `None` means a field that is not there or was already reported; a zero `wide` means no
+    /// Unicode copy, while a zero `narrow` is an error: its field is mandatory where read.
     fn string(&mut self, narrow: Option<u32>, wide: Option<u32>) -> Option<String> {
-        if let Some(offset) = wide.filter(|&o| o != 0) {
-            let mut units = self.data.get(offset as usize..).unwrap_or_default();
-            let mut text = Vec::new();
-            while let Some((unit, rest)) = units.split_first_chunk::<2>() {
-                if *unit == [0, 0] {
-                    return Some(String::from_utf16_lossy(&text));
-                }
-                text.push(u16::from_le_bytes(*unit));
-                units = rest;
-            }
-            let _: Option<()> = self.report(offset as usize, "unterminated Unicode string");
-        }
-        let offset = narrow.filter(|&o| o != 0)? as usize;
+        let narrow = narrow.and_then(|offset| self.narrow(offset));
+        let wide = wide
+            .filter(|&offset| offset != 0)
+            .and_then(|offset| self.wide(offset));
+        wide.or(narrow)
+    }
+
+    fn narrow(&mut self, offset: u32) -> Option<String> {
+        let offset = self.target(offset)?;
         let rest = self.data.get(offset..).unwrap_or_default();
-        match rest.iter().position(|&b| b == 0) {
+        match rest.iter().take(MAX_STRING + 1).position(|&b| b == 0) {
             Some(end) => Some(latin1(&rest[..end])),
+            None if rest.len() > MAX_STRING => {
+                let _: Option<()> = self.report(offset, "string over 32767 characters");
+                Some(latin1(&rest[..MAX_STRING]))
+            }
             None => self.report(offset, "unterminated string"),
         }
+    }
+
+    fn wide(&mut self, offset: u32) -> Option<String> {
+        let offset = self.target(offset)?;
+        let mut units = self.data.get(offset..).unwrap_or_default();
+        let mut text = Vec::new();
+        while let Some((unit, rest)) = units.split_first_chunk::<2>() {
+            if *unit == [0, 0] {
+                return Some(String::from_utf16_lossy(&text));
+            }
+            if text.len() == MAX_STRING {
+                let _: Option<()> = self.report(offset, "string over 32767 characters");
+                return Some(String::from_utf16_lossy(&text));
+            }
+            text.push(u16::from_le_bytes(*unit));
+            units = rest;
+        }
+        self.report(offset, "unterminated Unicode string")
     }
 }

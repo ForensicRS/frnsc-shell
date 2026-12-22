@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shell links: `parse_link` reads the header, ID list, LinkInfo and strings of a `.lnk`
   (`ShellLink`, at most `MAX_LNK_SIZE` = 16 MiB) and `is_link_header` recognises one. A damaged
   structure keeps what was read and is listed in `ShellLink::errors`. Extra data blocks are not
-  read yet.
+  read yet. Offsets into a structure's own header, undersized declared sizes, `LinkInfo` strings
+  over 32767 characters and bytes after the ID list terminator are reported too.
 
 ### Fixed
 

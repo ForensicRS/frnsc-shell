@@ -2,7 +2,7 @@ mod common;
 
 use common::*;
 use forensic_rs::prelude::*;
-use frnsc_shell::{MAX_LNK_SIZE, ShellLink, is_link_header, parse_link};
+use frnsc_shell::{LinkInfo, MAX_LNK_SIZE, ShellLink, is_link_header, parse_link};
 
 /// 2008-09-12 20:27:17 UTC as a FILETIME.
 const SEPTEMBER_2008: u64 = (1_221_251_237 + 11_644_473_600) * 10_000_000;
@@ -137,6 +137,7 @@ fn unicode_volume_label_and_network_names() {
     let link = with_info(
         LinkInfoBuilder {
             volume: Some(volume_id(2, 1, "Диск", true)),
+            local_base_path: Some(r"C:\x"),
             network: Some(network_link(
                 r"\\srv\?",
                 Some("Z:"),
@@ -235,39 +236,207 @@ fn a_damaged_id_list_is_reported_and_the_rest_is_read() {
     assert!(link.link_info.is_some());
 }
 
-#[test]
-fn bad_linkinfo_offsets_are_errors_and_keep_the_strings() {
-    let info = LinkInfoBuilder {
+/// A `LinkInfo` with every offset field this reader follows.
+fn every_offset(label_is_unicode: bool) -> Vec<u8> {
+    LinkInfoBuilder {
+        volume: Some(volume_id(3, 7, "DATA", label_is_unicode)),
         network: Some(network_link(
             r"\\srv\share",
             Some("Z:"),
-            Some((r"\\srv\share", "Z:")),
+            Some((r"\\srv\share", "Y:")),
         )),
-        unicode: Some((r"C:\x", "")),
+        unicode: Some((r"C:\wide", "wide")),
+        suffix: "narrow",
         ..link_info()
     }
-    .build();
-    // Every u32 in turn made huge: no panic, and what follows the structure is still read.
-    for at in (4..info.len() - 3).step_by(4) {
-        let mut bad = info.clone();
-        bad[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-        let data = LinkBuilder {
-            link_info: Some(bad),
-            name: Some("after"),
-            ..Default::default()
+    .build()
+}
+
+fn u32_at(data: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(data[at..at + 4].try_into().unwrap())
+}
+
+fn set_u32(data: &[u8], at: usize, value: u32) -> Vec<u8> {
+    let mut data = data.to_vec();
+    data[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    data
+}
+
+#[test]
+fn bad_linkinfo_offsets_are_errors_and_keep_the_strings() {
+    let info = every_offset(false);
+    let volume = u32_at(&info, 12) as usize;
+    let network = u32_at(&info, 20) as usize;
+    let fields = [12, 16, 20, 24, 28, 32, volume + 12]
+        .into_iter()
+        .chain([8, 12, 20, 24].map(|at| network + at));
+    for at in fields {
+        for value in [1, 4, 8, 0x0F, u32::MAX] {
+            let data = LinkBuilder {
+                link_info: Some(set_u32(&info, at, value)),
+                name: Some("after"),
+                ..Default::default()
+            }
+            .build();
+            let link = parse_link(&data).unwrap();
+            assert!(!link.errors.is_empty(), "{value:#x} at {at}");
+            assert_eq!(link.strings.name.as_deref(), Some("after"), "at {at}");
         }
-        .build();
-        let link = parse_link(&data).unwrap();
-        assert_eq!(link.strings.name.as_deref(), Some("after"), "at {at}");
     }
-    let mut bad = info;
-    bad[16..20].copy_from_slice(&u32::MAX.to_le_bytes()); // LocalBasePathOffset
-    bad[28..32].copy_from_slice(&0u32.to_le_bytes()); // and no Unicode one
-    let link = with_info(bad);
+}
+
+/// The error is recorded and the field at `at` yields `expected`, not bytes of a header.
+fn rejects(info: &[u8], at: usize, expected: &LinkInfo) {
+    for value in [0, 4] {
+        let link = with_info(set_u32(info, at, value));
+        assert!(!link.errors.is_empty(), "{value} at {at}");
+        assert_eq!(link.link_info.as_ref(), Some(expected), "{value} at {at}");
+    }
+}
+
+#[test]
+fn offsets_into_a_header_invent_nothing() {
+    let info = every_offset(false);
+    let volume = u32_at(&info, 12) as usize;
+    let network = u32_at(&info, 20) as usize;
+    let whole = with_info(info.clone()).link_info.unwrap();
+
+    let no_volume = LinkInfo {
+        drive_type: None,
+        volume_serial: None,
+        volume_label: None,
+        ..whole.clone()
+    };
+    rejects(&info, 12, &no_volume);
+    let no_network = LinkInfo {
+        net_name: None,
+        device_name: None,
+        ..whole.clone()
+    };
+    rejects(&info, 20, &no_network);
+    // A bad single-byte offset is reported; the Unicode string is still the value.
+    rejects(&info, 16, &whole);
+    rejects(&info, 24, &whole);
+    let no_label = LinkInfo {
+        volume_label: None,
+        ..whole.clone()
+    };
+    rejects(&info, volume + 12, &no_label);
+    // Without a net name offset, nothing says the Unicode names exist.
+    rejects(
+        &info,
+        network + 8,
+        &LinkInfo {
+            net_name: None,
+            device_name: Some("Z:".into()),
+            ..whole.clone()
+        },
+    );
+    rejects(&info, network + 12, &whole);
+
+    let unicode = every_offset(true);
+    let volume = u32_at(&unicode, 12) as usize;
+    let whole = with_info(unicode.clone()).link_info.unwrap();
+    rejects(
+        &unicode,
+        volume + 16,
+        &LinkInfo {
+            volume_label: None,
+            ..whole
+        },
+    );
+}
+
+#[test]
+fn a_bad_unicode_offset_is_reported_and_a_zero_one_falls_back() {
+    let info = every_offset(false);
+    let network = u32_at(&info, 20) as usize;
+    for (at, path, suffix, net, device) in [
+        (28, r"C:\test\a.txt", "wide", r"\\srv\share", "Y:"),
+        (32, r"C:\wide", "narrow", r"\\srv\share", "Y:"),
+        (network + 20, r"C:\wide", "wide", r"\\srv\share", "Y:"),
+        (network + 24, r"C:\wide", "wide", r"\\srv\share", "Z:"),
+    ] {
+        for (value, errors) in [(0, 0), (4, 1)] {
+            let link = with_info(set_u32(&info, at, value));
+            assert_eq!(link.errors.len(), errors, "{value} at {at}");
+            let read = link.link_info.unwrap();
+            assert_eq!(read.local_base_path.as_deref(), Some(path));
+            assert_eq!(read.common_path_suffix.as_deref(), Some(suffix));
+            assert_eq!(read.net_name.as_deref(), Some(net));
+            assert_eq!(read.device_name.as_deref(), Some(device));
+        }
+    }
+}
+
+#[test]
+fn zero_offsets_under_set_flags_are_errors() {
+    // Flags 3 and offsets 0 once read the header as a volume and a share.
+    let mut info = vec![0; 0x1C];
+    for (at, value) in [(0, 0x1C), (4, 0x1C), (8, 3)] {
+        info = set_u32(&info, at, value);
+    }
+    let link = with_info(info);
+    assert_eq!(link.link_info, Some(LinkInfo::default()));
+    assert_eq!(link.errors.len(), 4, "{:?}", link.errors);
+}
+
+#[test]
+fn undersized_declared_sizes_are_reported() {
+    let info = link_info().build();
+    let volume = u32_at(&info, 12) as usize;
+    let network = LinkInfoBuilder {
+        network: Some(network_link(r"\\srv\share", None, None)),
+        ..Default::default()
+    }
+    .build();
+    let network_size = u32_at(&network, 20) as usize;
+    for (info, at, value) in [
+        (&info, 4, 0),
+        (&info, 4, 0x18),
+        (&info, 4, 0x20),
+        (&info, volume, 0x10),
+        (&network, network_size, 0x13),
+    ] {
+        let link = with_info(set_u32(info, at, value));
+        assert!(!link.errors.is_empty(), "{value:#x} at {at}");
+    }
+}
+
+#[test]
+fn linkinfo_strings_are_capped() {
+    let longest: &'static str = "a".repeat(32767).leak();
+    let longer: &'static str = "a".repeat(32768).leak();
+    for (path, errors) in [(longest, 0), (longer, 1)] {
+        let narrow = LinkInfoBuilder {
+            local_base_path: Some(path),
+            ..link_info()
+        };
+        let wide = LinkInfoBuilder {
+            unicode: Some((path, "")),
+            ..link_info()
+        };
+        for info in [narrow, wide] {
+            let link = with_info(info.build());
+            assert_eq!(link.errors.len(), errors, "{:?}", link.errors);
+            let read = link.link_info.unwrap().local_base_path.unwrap();
+            assert_eq!(read, longest);
+        }
+    }
+}
+
+#[test]
+fn bytes_hidden_after_the_id_list_terminator_are_reported() {
+    let mut data = full().build();
+    let size = u16::from_le_bytes([data[0x4C], data[0x4D]]);
+    data[0x4C..0x4E].copy_from_slice(&(size + 6).to_le_bytes());
+    let end = 0x4E + usize::from(size);
+    data.splice(end..end, *b"hidden");
+    let link = parse_link(&data).unwrap();
     assert_eq!(link.errors.len(), 1, "{:?}", link.errors);
-    let info = link.link_info.unwrap();
-    assert_eq!(info.local_base_path, None);
-    assert_eq!(info.volume_label.as_deref(), Some("DATA"));
+    assert!(link.errors[0].to_string().contains("6 bytes"));
+    assert_eq!(link.size, data.len());
+    assert_eq!(link.strings.working_dir.as_deref(), Some(r"C:\test"));
 }
 
 #[test]
