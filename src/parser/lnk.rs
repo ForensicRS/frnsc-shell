@@ -55,6 +55,9 @@ pub const FIELDS: &[FieldSpec] = &[
 /// [`Self::with_files`] narrow that, and given both, their union is read. An empty list is a
 /// selection of nothing, not the default. A file that can't be
 /// read is one `Err` item; one read only in part is its record and then an `Err`.
+///
+/// The requirements of its descriptor (Recent and Startup) are what a plan can lock, not the
+/// limit of an ordinary run.
 pub struct LnkParserFactory {
     descriptor: ParserDescriptor,
     selection: Selection,
@@ -70,6 +73,12 @@ impl Default for LnkParserFactory {
                 env!("CARGO_PKG_VERSION"),
             )
             .with_artifacts(vec![Artifact::from(WindowsArtifacts::LnkFiles)])
+            .with_requirements(
+                DEFINITIONS
+                    .iter()
+                    .map(|name| Requirement::Artifact(ArtifactRef::from_static(name)))
+                    .collect::<Vec<_>>(),
+            )
             .with_fields(FIELDS),
             selection: Selection::default(),
         }

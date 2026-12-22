@@ -106,6 +106,19 @@ fn describes_itself() {
         parser.descriptor().artifacts.as_ref(),
         &[Artifact::from(WindowsArtifacts::JumpLists)]
     );
+    // What a plan can lock. Not the group WindowsUserJumpLists: it names a registry artifact
+    // that is not read.
+    assert_eq!(
+        parser.descriptor().requirements.as_ref(),
+        &[
+            Requirement::Artifact(ArtifactRef::from_static(
+                "WindowsUserAutomaticDestinationsJumpLists"
+            )),
+            Requirement::Artifact(ArtifactRef::from_static(
+                "WindowsUserCustomDestinationsJumpLists"
+            )),
+        ]
+    );
 }
 
 #[test]

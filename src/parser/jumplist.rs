@@ -79,6 +79,9 @@ pub const FIELDS: &[FieldSpec] = &[
 /// is read; [`Self::with_folders`] and [`Self::with_files`] narrow that, and given both, their
 /// union is read. An empty list is a selection of nothing, not the default. What can't be read
 /// of a file or an entry is an `Err` item, and the rest goes on.
+///
+/// The requirements of its descriptor (the two kinds of Jump List at their normal places) are
+/// what a plan can lock, not the limit of an ordinary run.
 pub struct JumpListParserFactory {
     descriptor: ParserDescriptor,
     selection: Selection,
@@ -94,6 +97,12 @@ impl Default for JumpListParserFactory {
                 env!("CARGO_PKG_VERSION"),
             )
             .with_artifacts(vec![Artifact::from(WindowsArtifacts::JumpLists)])
+            .with_requirements(
+                DEFINITIONS
+                    .iter()
+                    .map(|name| Requirement::Artifact(ArtifactRef::from_static(name)))
+                    .collect::<Vec<_>>(),
+            )
             .with_fields(FIELDS),
             selection: Selection::default(),
         }
