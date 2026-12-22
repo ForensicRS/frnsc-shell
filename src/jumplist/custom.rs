@@ -4,7 +4,10 @@
 
 use forensic_rs::prelude::*;
 
-use super::{ARTIFACT, MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_SIZE, invalid, too_many_entries};
+use super::{
+    ARTIFACT, ItemBudget, MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_SIZE, invalid, too_many_entries,
+    too_many_items,
+};
 use crate::lnk::{LINK_CLSID, MAX_LNK_SIZE, ShellLink, is_link_header, parse_link};
 
 const HEADER_SIZE: usize = 12;
@@ -15,6 +18,9 @@ const SIGNATURE_SIZE: usize = 20;
 /// The most UTF-16 units kept of a category name. Each entry holds a copy of it, so a long
 /// one would otherwise take memory many times the file's size.
 const MAX_CATEGORY_NAME: usize = 260;
+/// More than reading a link that has no end costs past [ShellLink::size]: the one structure it
+/// is cut in is an ID list or a few capped strings.
+const FAILED_READ_SLACK: usize = 1024 * 1024;
 
 /// A category of a custom destinations list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +72,7 @@ pub fn parse_custom(data: &[u8]) -> ForensicResult<CustomDestinations> {
         ));
     }
     let mut r = ByteReader::new(data);
-    let (Ok(version), Ok(count), Ok(_)) = (r.read_u32_le(), r.read_u32_le(), r.read_u32_le())
+    let (Ok(version), Ok(count), Ok(unknown)) = (r.read_u32_le(), r.read_u32_le(), r.read_u32_le())
     else {
         return Err(invalid("no custom destinations header".into()));
     };
@@ -81,12 +87,19 @@ pub fn parse_custom(data: &[u8]) -> ForensicResult<CustomDestinations> {
         hidden: 0,
         hidden_in_last: 0,
         cut_names: 0,
+        bad_names: 0,
+        items: ItemBudget::default(),
+        rereads_left: data.len(),
         list: CustomDestinations {
             categories: Vec::new(),
             entries: Vec::new(),
             errors: Vec::new(),
         },
     };
+    if unknown != 0 {
+        let what = format!("third header field is {unknown:#010x}, not zero");
+        walk.list.errors.push(invalid(what));
+    }
     match walk.categories(count) {
         // The search starts inside the last link read, which may have swallowed others.
         Err(Stop::Broken(what)) => {
@@ -96,6 +109,10 @@ pub fn parse_custom(data: &[u8]) -> ForensicResult<CustomDestinations> {
         }
         Err(Stop::Full) => {
             walk.list.errors.push(too_many_entries());
+            walk.hidden += walk.hidden_in_last;
+        }
+        Err(Stop::Items) => {
+            walk.list.errors.push(too_many_items());
             walk.hidden += walk.hidden_in_last;
         }
         Ok(()) => walk.hidden += walk.hidden_in_last,
@@ -114,6 +131,10 @@ pub fn parse_custom(data: &[u8]) -> ForensicResult<CustomDestinations> {
         );
         walk.list.errors.push(invalid(what));
     }
+    if walk.bad_names > 0 {
+        let what = format!("{} category name(s) not valid UTF-16", walk.bad_names);
+        walk.list.errors.push(invalid(what));
+    }
     Ok(walk.list)
 }
 
@@ -122,6 +143,8 @@ enum Stop {
     Broken(String),
     /// [MAX_JUMPLIST_ENTRIES] entries or categories were read.
     Full,
+    /// The [ItemBudget] is spent.
+    Items,
 }
 
 struct Walk<'d> {
@@ -134,6 +157,11 @@ struct Walk<'d> {
     hidden: usize,
     hidden_in_last: usize,
     cut_names: usize,
+    bad_names: usize,
+    items: ItemBudget,
+    /// The bytes left for reading carved links again, past the next header. Keeps the time
+    /// and memory of the search linear in the file.
+    rereads_left: usize,
     list: CustomDestinations,
 }
 
@@ -190,6 +218,9 @@ impl<'d> Walk<'d> {
         let rest = self.data.get(start..).unwrap_or_default();
         let link = parse_link(rest.get(..MAX_LNK_SIZE).unwrap_or(rest))
             .map_err(|error| self.broken(0, error.to_string()))?;
+        if !self.items.take(&link) {
+            return Err(Stop::Items);
+        }
         let size = link.size;
         let ended = link.is_terminated();
         self.hidden += self.hidden_in_last;
@@ -215,16 +246,19 @@ impl<'d> Walk<'d> {
         if count > MAX_CATEGORY_NAME {
             self.cut_names += 1;
         }
-        let units = units.iter().take(MAX_CATEGORY_NAME);
-        let units: Vec<u16> = units.map(|&unit| u16::from_le_bytes(unit)).collect();
+        let units = units.iter().map(|&unit| u16::from_le_bytes(unit));
+        if char::decode_utf16(units.clone()).any(|c| c.is_err()) {
+            self.bad_names += 1;
+        }
+        let units: Vec<u16> = units.take(MAX_CATEGORY_NAME).collect();
         Ok(String::from_utf16_lossy(&units))
     }
 
-    /// Reads the links found by their signature from `from` on. Each is read only up to the
-    /// next signature: links that shared bytes could cost time and memory many times the
-    /// file's size.
+    /// Reads the links found by their signature from `from` on. Each is first read only up to
+    /// the next signature, so that links do not share bytes; one with no end there is read
+    /// again in full, as the signature may be part of it, while the re-read budget lasts.
     fn carve(&mut self, from: usize) {
-        let mut unreadable = 0;
+        let (mut unreadable, mut cut) = (0, 0);
         let mut next = find_header(self.data, from);
         while let Some(start) = next {
             if self.list.entries.len() == MAX_JUMPLIST_ENTRIES {
@@ -232,20 +266,59 @@ impl<'d> Walk<'d> {
                 break;
             }
             next = find_header(self.data, start + SIGNATURE_SIZE);
-            let end = next.unwrap_or(self.data.len()).min(start + MAX_LNK_SIZE);
-            match parse_link(self.data.get(start..end).unwrap_or_default()) {
-                Ok(link) => self.list.entries.push(CustomEntry {
-                    category: None,
-                    link,
-                    carved: true,
-                }),
-                Err(_) => unreadable += 1,
+            let rest = self.data.get(start..).unwrap_or_default();
+            let window = rest.get(..MAX_LNK_SIZE).unwrap_or(rest);
+            let bounded = next.and_then(|next| window.get(..next - start));
+            let mut link = parse_link(bounded.unwrap_or(window));
+            let ended = link.as_ref().is_ok_and(ShellLink::is_terminated);
+            if bounded.is_some() && !ended {
+                match self.reread(window) {
+                    Some(Some(whole)) => link = Ok(whole),
+                    Some(None) => {}
+                    None => cut += 1,
+                }
             }
+            let Ok(link) = link else {
+                unreadable += 1;
+                continue;
+            };
+            if !self.items.take(&link) {
+                self.list.errors.push(too_many_items());
+                break;
+            }
+            self.list.entries.push(CustomEntry {
+                category: None,
+                link,
+                carved: true,
+            });
         }
         if unreadable > 0 {
             let what = format!("{unreadable} link header(s) with no readable link");
             self.list.errors.push(invalid(what));
         }
+        if cut > 0 {
+            let what =
+                format!("{cut} link(s) cut at the next link header: the re-read budget is spent");
+            self.list.errors.push(invalid(what));
+        }
+    }
+
+    /// The link at the start of `window`, if it has an end there. `None` when the budget is
+    /// spent and it was not tried.
+    fn reread(&mut self, window: &[u8]) -> Option<Option<ShellLink>> {
+        if self.rereads_left == 0 {
+            return None;
+        }
+        let link = parse_link(window).ok();
+        let cost = match &link {
+            Some(link) if link.is_terminated() => link.size,
+            link => {
+                let read = link.as_ref().map_or(0, |link| link.size);
+                window.len().min(read + FAILED_READ_SLACK)
+            }
+        };
+        self.rereads_left = self.rereads_left.saturating_sub(cost);
+        Some(link.filter(ShellLink::is_terminated))
     }
 
     fn take(&mut self, size: usize, what: &str) -> Result<&'d [u8], Stop> {

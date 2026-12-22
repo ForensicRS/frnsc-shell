@@ -7,7 +7,10 @@ use forensic_rs::prelude::*;
 use frnsc_ole::{Header, OleFile};
 
 use super::destlist::{DestEntry, DestList, parse_destlist};
-use super::{ARTIFACT, MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_SIZE, invalid, too_many_entries};
+use super::{
+    ARTIFACT, ItemBudget, MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_SIZE, invalid, too_many_entries,
+    too_many_items,
+};
 use crate::lnk::{MAX_LNK_SIZE, ShellLink, has_trailing_data, parse_link};
 
 const DEST_LIST: &str = "DestList";
@@ -17,7 +20,8 @@ const DEST_LIST: &str = "DestList";
 pub struct AutomaticEntry {
     /// `None` for a stream that no readable `DestList` entry names.
     pub dest: Option<DestEntry>,
-    /// `None` when there is no stream, or it could not be read as a link.
+    /// `None` when there is no stream, it could not be read as a link, or
+    /// [MAX_JUMPLIST_ITEMS](super::MAX_JUMPLIST_ITEMS) was spent.
     pub link: Option<ShellLink>,
     /// The name of the entry's stream, when there is one.
     pub stream: Option<String>,
@@ -51,6 +55,8 @@ pub fn parse_automatic(data: Vec<u8>) -> ForensicResult<AutomaticDestinations> {
         ole: OleFile::parse(data)?,
         budget,
         errors: Vec::new(),
+        items: ItemBudget::default(),
+        full: false,
     };
 
     let mut has_dest_list = false;
@@ -98,10 +104,14 @@ pub fn parse_automatic(data: Vec<u8>) -> ForensicResult<AutomaticDestinations> {
             streams.errors.push(invalid(what));
             (None, None)
         } else if let Some(name) = numbered.remove(&number) {
-            let link = streams
-                .link(&name)
-                .map_err(|error| streams.errors.push(error))
-                .ok();
+            let link = match streams.link(&name) {
+                Some(Ok(link)) => Some(link),
+                Some(Err(error)) => {
+                    streams.errors.push(error);
+                    None
+                }
+                None => None,
+            };
             (Some(name), link)
         } else {
             (None, None)
@@ -123,7 +133,9 @@ pub fn parse_automatic(data: Vec<u8>) -> ForensicResult<AutomaticDestinations> {
             streams.errors.push(too_many_entries());
             break;
         }
-        let link = streams.link(&name);
+        let Some(link) = streams.link(&name) else {
+            break;
+        };
         entries.push(link.map(|link| orphan(name, link)));
     }
     // A stream of another name is reported, and kept if it holds a link all the same.
@@ -135,8 +147,9 @@ pub fn parse_automatic(data: Vec<u8>) -> ForensicResult<AutomaticDestinations> {
         let what = format!("stream '{name}' is not named by an entry number");
         streams.errors.push(invalid(what));
         match streams.link(&name) {
-            Ok(link) => entries.push(Ok(orphan(name, link))),
-            Err(error) => streams.errors.push(error),
+            Some(Ok(link)) => entries.push(Ok(orphan(name, link))),
+            Some(Err(error)) => streams.errors.push(error),
+            None => break,
         }
     }
 
@@ -158,6 +171,9 @@ struct Streams {
     /// they are smaller than it; a crafted one can point them all at the same chain.
     budget: u64,
     errors: Vec<ForensicError>,
+    items: ItemBudget,
+    /// The item budget is spent: no more links are read.
+    full: bool,
 }
 
 impl Streams {
@@ -187,7 +203,23 @@ impl Streams {
         Ok(bytes)
     }
 
-    fn link(&mut self, name: &str) -> ForensicResult<ShellLink> {
+    /// The stream's link. `None` once the item budget is spent, which is reported then.
+    fn link(&mut self, name: &str) -> Option<ForensicResult<ShellLink>> {
+        if self.full {
+            return None;
+        }
+        let link = self.read_link(name);
+        if let Ok(link) = &link
+            && !self.items.take(link)
+        {
+            self.full = true;
+            self.errors.push(too_many_items());
+            return None;
+        }
+        Some(link)
+    }
+
+    fn read_link(&mut self, name: &str) -> ForensicResult<ShellLink> {
         let bytes = self.read(name, MAX_LNK_SIZE)?;
         let link =
             parse_link(&bytes).map_err(|error| invalid(format!("stream '{name}': {error}")))?;

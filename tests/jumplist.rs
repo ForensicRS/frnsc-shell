@@ -7,7 +7,8 @@ use common::{
 use forensic_rs::prelude::*;
 use frnsc_shell::{
     AutomaticDestinations, AutomaticEntry, Category, CustomDestinations, CustomEntry,
-    MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_SIZE, parse_automatic, parse_custom, parse_destlist,
+    MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_ITEMS, MAX_JUMPLIST_SIZE, parse_automatic, parse_custom,
+    parse_destlist,
 };
 
 const TIME: u64 = 133_000_000_000_000_000;
@@ -754,4 +755,115 @@ fn carved_links_do_not_share_bytes() {
     };
     let total: usize = list.entries.iter().map(kept).sum();
     assert!(total <= data.len(), "{total}");
+    assert!(said(&list.errors, "re-read budget"), "{:?}", list.errors);
+}
+
+/// A carved link whose name holds a link header: nothing after it may be lost.
+#[test]
+fn a_header_inside_a_carved_link_does_not_cut_it() {
+    let header = "L\0\0\0\u{1}\u{14}\u{2}\0\0\0\0\0\u{c0}\0\0\0\0\0\0F";
+    let probe = LinkBuilder {
+        unicode: false,
+        name: Some(header),
+        arguments: Some("-enc EVIL"),
+        ..Default::default()
+    };
+    let mut data = custom(&[tasks_category(&[probe.build(), link("next")])]);
+    data[12] = 9; // no such category type, so every link is carved
+    let list = parse_custom(&data).unwrap();
+    let first = &list.entries[0].link;
+    assert_eq!(first.strings.arguments.as_deref(), Some("-enc EVIL"));
+    assert_eq!(first.strings.name.as_deref(), Some(header));
+    assert!(first.errors.is_empty(), "{:?}", first.errors);
+    // The header inside is still searched.
+    assert_eq!(list.entries.len(), 3);
+    assert_eq!(names(&list)[2], "next");
+    assert_eq!(list.errors.len(), 1, "{:?}", list.errors);
+}
+
+/// Links that keep many shell items, or many errors, for their size.
+fn dense_links() -> [Vec<u8>; 2] {
+    let items = LinkBuilder {
+        id_list: Some(vec![vec![3, 0, 0]; 255]),
+        ..Default::default()
+    };
+    let errors = LinkBuilder {
+        extra: vec![common::block(0xA000_0001, &[]); 255],
+        ..Default::default()
+    };
+    [items.build(), errors.build()]
+}
+
+fn kept<'a>(links: impl Iterator<Item = &'a frnsc_shell::ShellLink>) -> usize {
+    links
+        .map(|l| l.id_list.as_ref().map_or(0, |list| list.items.len()) + l.errors.len())
+        .sum()
+}
+
+#[test]
+fn custom_items_and_errors_have_a_budget() {
+    assert_eq!(MAX_JUMPLIST_ITEMS, 200_000);
+    for dense in dense_links() {
+        let mut file = custom(&[tasks_category(&vec![dense; 1_000])]);
+        for carved in [false, true] {
+            if carved {
+                file[12] = 9;
+            }
+            let list = parse_custom(&file).unwrap();
+            let total = kept(list.entries.iter().map(|e| &e.link));
+            assert!(total <= MAX_JUMPLIST_ITEMS, "{total}");
+            assert!(total > MAX_JUMPLIST_ITEMS - 1_000, "{total}");
+            assert!(
+                said(&list.errors, "MAX_JUMPLIST_ITEMS"),
+                "{:?}",
+                list.errors
+            );
+        }
+    }
+}
+
+#[test]
+fn automatic_items_and_errors_have_a_budget() {
+    let names: Vec<String> = (1..=1_000u32).map(|n| format!("{n:x}")).collect();
+    let dest = destlist(4, &(1..=1_000).map(numbered).collect::<Vec<_>>());
+    for dense in dense_links() {
+        let mut streams: Vec<(&str, &[u8])> =
+            names.iter().map(|n| (n.as_str(), &dense[..])).collect();
+        // Without a DestList every link is an orphan; with one, every entry stays listed.
+        for listed in [false, true] {
+            if listed {
+                streams.push(("DestList", &dest));
+            }
+            let list = parse(&streams);
+            let found = list.entries.iter().filter_map(|e| e.as_ref().ok());
+            let total = kept(found.filter_map(|e| e.link.as_ref()));
+            assert!(total <= MAX_JUMPLIST_ITEMS, "{total}");
+            assert!(total > MAX_JUMPLIST_ITEMS - 1_000, "{total}");
+            assert!(
+                said(&list.errors, "MAX_JUMPLIST_ITEMS"),
+                "{:?}",
+                list.errors
+            );
+            if listed {
+                assert_eq!(list.entries.len(), 1_000);
+            }
+        }
+    }
+}
+
+#[test]
+fn bad_names_and_a_header_field_are_reported() {
+    let mut data = custom(&[named_category("ab", &[link("a")])]);
+    data[8] = 1;
+    data[18..20].copy_from_slice(&0xD800u16.to_le_bytes());
+    let list = parse_custom(&data).unwrap();
+    assert_eq!(list.categories, [Category::Custom("\u{fffd}b".into())]);
+    assert_eq!(list.entries.len(), 1);
+    assert!(
+        said(&list.errors, "third header field"),
+        "{:?}",
+        list.errors
+    );
+    assert!(said(&list.errors, "not valid UTF-16"), "{:?}", list.errors);
+    assert_eq!(list.errors.len(), 2, "{:?}", list.errors);
 }
