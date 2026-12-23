@@ -55,8 +55,23 @@ Tools run as black boxes: LnkParse3 1.7.0, dissect.target 3.25.2.dev106 and `7z`
   returned with a header matches one of ours in `file.created`, `file.mtime`, `file.size`,
   `lnk.arguments` and `lnk.local_path` (12, 6 and 5). Difference: dissect returned fewer links
   with a header for the automatic lists (12 of 14 and 6 of 12), and also headerless items.
-- **Not compared:** the `DestList` fields (`jumplist.*`), which neither tool returned, and
-  anything against the EZ tools (LECmd and JLECmd were not available).
+- **Not compared:** the `DestList` fields (`jumplist.*`), which neither tool returned (see
+  below), and anything against the EZ tools (LECmd and JLECmd were not available).
+
+## `DestList` cross-check, 2026-12-23
+
+`parse_automatic` against plaso 20261027 (`log2timeline --parsers olecf`) over the 85 automatic
+lists of the first collection above. Both gave the same 220 entries (same file and entry number),
+none only on one side.
+
+- Time at offset 100 (our `last_access`, the record's `@timestamp`), path, pinned state, hostname
+  and file droid agree on all 220. plaso rounds to the nearest microsecond where we keep the
+  100 ns value, which accounts for every time that looked different (135).
+- plaso calls that time "Content Modification Time". The check shows both read the same value, not
+  what Windows means by it.
+- Covered: `DestList` versions 3 (3 lists) and 4 (58). No version 1 (Windows 7) sample. 16 more
+  lists have an empty `DestList` and 8 no stream at all.
+- Not compared: the access count, the other three droids, and the custom categories.
 
 ## To do
 
