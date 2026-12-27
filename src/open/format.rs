@@ -11,8 +11,8 @@ use forensic_rs::traits::vfs::VMetadata;
 use frnsc_ole::OleFile;
 
 use crate::jumplist::{
-    DEST_LIST, MAX_JUMPLIST_SIZE, NoLink, entry_number, parse_compound, parse_custom,
-    walk_directory,
+    DEFAULT_MAX_STORAGES, DEST_LIST, MAX_JUMPLIST_SIZE, NoLink, entry_number, parse_compound,
+    parse_custom, walk_directory,
 };
 use crate::lnk::{LINK_CLSID, MAX_LNK_SIZE, ShellLink, is_link_header, parse_link};
 use crate::parser::jumplist::{app_id, unknown_categories};
@@ -132,7 +132,8 @@ impl FormatFactory for AutomaticDestinationsFormatFactory {
 
     fn mount(&self, file: Box<dyn VirtualFile>, ctx: &MountContext<'_>) -> ForensicResult<Mounted> {
         let data = read_whole(file, ctx, "JumpList", MAX_JUMPLIST_SIZE)?;
-        let (list, ole) = parse_compound(data).map_err(|error| locate(error, ctx))?;
+        let (list, ole) =
+            parse_compound(data, DEFAULT_MAX_STORAGES).map_err(|error| locate(error, ctx))?;
         let mut errors = list.errors;
         let mut children = Vec::new();
         for entry in list.entries {
@@ -258,7 +259,7 @@ fn is_jump_list(file: &mut dyn VirtualFile, max: u64) -> ForensicResult<bool> {
     }
     let mut records = Vec::new();
     let mut foreign = false;
-    walk_directory(file, len, |record| {
+    walk_directory(file, len, DEFAULT_MAX_STORAGES, |record| {
         let name = stream_name(record);
         let is_dest_list = name.as_deref() == Some(DEST_LIST);
         foreign = match (records.len(), record[66]) {

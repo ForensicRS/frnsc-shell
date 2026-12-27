@@ -98,6 +98,35 @@ fn one_entry() -> Vec<u8> {
     automatic(&[dest(1, TIME)], &[("1", &link(r"C:\t\a.txt"))])
 }
 
+/// An automatic list with one good entry and three storages.
+fn with_three_storages() -> Vec<u8> {
+    let link = link(r"C:\t\a.txt");
+    let mut file = automatic(
+        &[dest(1, TIME)],
+        &[("1", &link), ("x", &[]), ("y", &[]), ("z", &[])],
+    );
+    for name in ["x", "y", "z"] {
+        let at = dir_entry(&file, name);
+        file[at + 66] = 1;
+    }
+    file
+}
+
+#[test]
+fn a_list_with_more_storages_than_allowed_gives_no_record() {
+    let items = run(vec![(AUTO, with_three_storages())]);
+    assert!(oks(&items).is_empty());
+    assert!(errs(&items)[0].contains("exceeds limit 2"));
+}
+
+#[test]
+fn a_raised_storage_limit_reads_the_list() {
+    let parser = JumpListParserFactory::new().with_max_storages(3);
+    let items = run_with(&parser, vec![(AUTO, with_three_storages())]);
+    assert_eq!(oks(&items).len(), 1);
+    assert!(errs(&items).iter().any(|e| e.contains("3 storage(s)")));
+}
+
 #[test]
 fn describes_itself() {
     let parser = JumpListParserFactory::new();

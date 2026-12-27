@@ -229,6 +229,39 @@ fn what_could_not_be_read_is_listed() {
 }
 
 #[test]
+fn a_hook_opens_as_many_storages_as_it_is_set_to() {
+    let data = destlist(
+        3,
+        &[Dest {
+            entry_number: 1,
+            ..Default::default()
+        }],
+    );
+    let mut file = cfb(&[
+        ("DestList", &data),
+        ("1", &link(r"C:\a.txt")),
+        ("x", &[]),
+        ("y", &[]),
+        ("z", &[]),
+    ]);
+    for name in ["x", "y", "z"] {
+        let at = dir_entry(&file, name);
+        file[at + 66] = 1;
+    }
+    let fs: Arc<dyn FileSystem> = Arc::new(InMemoryVirtualFileSystem::new().with_file(AUTO, file));
+    let entry = |hook: JumpListHook| {
+        forensic_rs::capabilities::ProviderHook::read_virtual(
+            &hook,
+            AUTO,
+            r"0\file.path",
+            &CancellationToken::new(),
+        )
+    };
+    assert!(entry(JumpListHook::new(fs.clone())).is_err());
+    assert!(entry(JumpListHook::new(fs).with_max_storages(3)).is_ok());
+}
+
+#[test]
 fn a_cancelled_request_stops() {
     let provider = provider();
     let token = CancellationToken::new();

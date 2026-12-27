@@ -31,7 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entries), which pairs each entry with its link (or says why there is none, `NoLink`), keeps links that have
   no entry and says whether `DestList` was read in full. Unreadable,
   oddly named or repeated streams and entry numbers, and streams that share sectors, are reported.
-  A compound file with more than 2 storages is refused.
+  A compound file with more than 2 storages is refused. Library users can allow more with
+  `parse_automatic_with_max_storages`, or `with_max_storages` on `JumpListParserFactory` and
+  `JumpListHook`, at a cost in memory; the format opener keeps the default.
 - Custom destinations Jump Lists: `parse_custom` (`CustomDestinations`: categories and their
   links). Where the structure breaks, or data follows the last category, links are found by
   their header signature and marked `carved`; a carved link with no end before the next header is

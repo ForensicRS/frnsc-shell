@@ -16,7 +16,7 @@ pub use item::{ArchiveEntry, FileEntry, NetworkLocation, ShellItem, parse_shell_
 pub use jumplist::{
     AutomaticDestinations, AutomaticEntry, Category, CustomDestinations, CustomEntry, DestEntry,
     DestList, MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_ITEMS, MAX_JUMPLIST_SIZE, NoLink, parse_automatic,
-    parse_custom, parse_destlist,
+    parse_automatic_with_max_storages, parse_custom, parse_destlist,
 };
 pub use lnk::{
     ExtraData, LinkHeader, LinkInfo, LnkAnomaly, MAX_EXTRA_BLOCKS, MAX_LNK_SIZE, PathSource,

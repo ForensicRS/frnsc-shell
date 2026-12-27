@@ -18,6 +18,7 @@ use forensic_rs::capabilities::{
 use forensic_rs::prelude::*;
 
 use super::format::{link_attributes, set_errors};
+use crate::jumplist::DEFAULT_MAX_STORAGES;
 use crate::lnk::{MAX_LNK_SIZE, is_link_header, parse_link};
 use crate::parser::jumplist::{CFB_SIGNATURE, app_id, decode, entry_fields, load};
 
@@ -44,6 +45,7 @@ pub struct LnkHook {
 /// `fs` must be the access-checked filesystem of the provider the hook is attached to.
 pub struct JumpListHook {
     fs: Arc<dyn FileSystem>,
+    max_storages: usize,
 }
 
 impl LnkHook {
@@ -144,7 +146,17 @@ enum Node {
 
 impl JumpListHook {
     pub fn new(fs: Arc<dyn FileSystem>) -> Self {
-        Self { fs }
+        Self {
+            fs,
+            max_storages: DEFAULT_MAX_STORAGES,
+        }
+    }
+
+    /// Reads automatic lists with up to `max_storages` storages, instead of 2. A raised number
+    /// costs memory: see [parse_automatic_with_max_storages](crate::parse_automatic_with_max_storages).
+    pub fn with_max_storages(mut self, max_storages: usize) -> Self {
+        self.max_storages = max_storages;
+        self
     }
 
     fn list(&self, path: &str, cancellation: &CancellationToken) -> CapabilityResult<List> {
@@ -152,7 +164,7 @@ impl JumpListHook {
         let path = FPathBuf::from(path);
         let data = load(self.fs.as_ref(), &path).map_err(failed)?;
         not_cancelled(cancellation)?;
-        let list = decode(data, &path).map_err(undecodable)?;
+        let list = decode(data, &path, self.max_storages).map_err(undecodable)?;
         not_cancelled(cancellation)?;
         let mut errors = list.errors;
         let mut entries = Vec::new();
