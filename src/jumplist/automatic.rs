@@ -11,8 +11,8 @@ use frnsc_ole::OleFile;
 use super::destlist::{DestEntry, DestList, parse_destlist};
 use super::directory::walk_directory;
 use super::{
-    ARTIFACT, ItemBudget, MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_SIZE, invalid, too_many_entries,
-    too_many_items,
+    ARTIFACT, DEFAULT_MAX_STORAGES, ItemBudget, MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_SIZE, invalid,
+    too_many_entries, too_many_items,
 };
 use crate::error::in_part;
 use crate::lnk::{MAX_LNK_SIZE, ShellLink, has_trailing_data, parse_link};
@@ -63,11 +63,25 @@ pub struct AutomaticDestinations {
 /// Decodes a whole `*.automaticDestinations-ms` file. An `Err` means there is no compound file
 /// to read, or it is over a limit.
 pub fn parse_automatic(data: Vec<u8>) -> ForensicResult<AutomaticDestinations> {
-    parse_compound(data).map(|(list, _)| list)
+    parse_automatic_with_max_storages(data, DEFAULT_MAX_STORAGES)
+}
+
+/// [parse_automatic] for a file with up to `max_storages` storages, instead of 2. A Jump List
+/// has none, so one that does is damaged or was tampered with; its storages are reported in
+/// [AutomaticDestinations::errors].
+///
+/// Raising the number costs memory. Every name is kept with the names of the storages above it,
+/// so from 32 storages up a crafted file can take over a hundred times its size. The size and
+/// entry limits stay.
+pub fn parse_automatic_with_max_storages(
+    data: Vec<u8>,
+    max_storages: usize,
+) -> ForensicResult<AutomaticDestinations> {
+    parse_compound(data, max_storages).map(|(list, _)| list)
 }
 
 /// The only way a compound file is opened here: `OleFile::parse` behind the guards.
-fn open_compound(data: Vec<u8>) -> ForensicResult<OleFile> {
+fn open_compound(data: Vec<u8>, max_storages: usize) -> ForensicResult<OleFile> {
     if data.len() > MAX_JUMPLIST_SIZE {
         return Err(ForensicError::limit_exceeded(
             ARTIFACT,
@@ -77,17 +91,21 @@ fn open_compound(data: Vec<u8>) -> ForensicResult<OleFile> {
             },
         ));
     }
-    walk_directory(&mut Cursor::new(&data[..]), data.len() as u64, |_| {
+    let len = data.len() as u64;
+    walk_directory(&mut Cursor::new(&data[..]), len, max_storages, |_| {
         ControlFlow::Continue(())
     })?;
     OleFile::parse(data)
 }
 
 /// [parse_automatic], and the compound file it read, for its streams.
-pub(crate) fn parse_compound(data: Vec<u8>) -> ForensicResult<(AutomaticDestinations, OleFile)> {
+pub(crate) fn parse_compound(
+    data: Vec<u8>,
+    max_storages: usize,
+) -> ForensicResult<(AutomaticDestinations, OleFile)> {
     let budget = data.len() as u64;
     let mut streams = Streams {
-        ole: open_compound(data)?,
+        ole: open_compound(data, max_storages)?,
         budget,
         errors: Vec::new(),
         items: ItemBudget::default(),

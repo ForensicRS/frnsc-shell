@@ -12,7 +12,10 @@ use forensic_rs::prelude::*;
 
 use crate::lnk::ShellLink;
 
-pub use automatic::{AutomaticDestinations, AutomaticEntry, NoLink, parse_automatic};
+pub use automatic::{
+    AutomaticDestinations, AutomaticEntry, NoLink, parse_automatic,
+    parse_automatic_with_max_storages,
+};
 pub(crate) use automatic::{DEST_LIST, entry_number, parse_compound};
 pub use custom::{Category, CustomDestinations, CustomEntry, parse_custom};
 pub use destlist::{DestEntry, DestList, parse_destlist};
@@ -27,6 +30,10 @@ pub const MAX_JUMPLIST_ENTRIES: usize = 100_000;
 /// The most shell items and link errors kept from the links of one Jump List. A link's own
 /// limits would otherwise multiply into gigabytes across a file.
 pub const MAX_JUMPLIST_ITEMS: usize = 200_000;
+
+/// The most storages a compound file may have to be opened, unless the caller sets another
+/// number. A Jump List has none.
+pub(crate) const DEFAULT_MAX_STORAGES: usize = 2;
 
 const ARTIFACT: &str = "JumpList";
 

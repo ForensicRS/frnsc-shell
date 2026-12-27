@@ -9,7 +9,8 @@ use super::find::{Found, Selection, find};
 use super::record::{artifact_fields, damage, link_fields, set_anomalies, set_target, set_text};
 use crate::error::in_file;
 use crate::jumplist::{
-    AutomaticEntry, Category, DestEntry, MAX_JUMPLIST_SIZE, NoLink, parse_automatic, parse_custom,
+    AutomaticEntry, Category, DEFAULT_MAX_STORAGES, DestEntry, MAX_JUMPLIST_SIZE, NoLink,
+    parse_automatic_with_max_storages, parse_custom,
 };
 use crate::lnk::{LnkAnomaly, PathSource, ShellLink};
 
@@ -86,6 +87,7 @@ pub const FIELDS: &[FieldSpec] = &[
 pub struct JumpListParserFactory {
     descriptor: ParserDescriptor,
     selection: Selection,
+    max_storages: usize,
 }
 
 impl Default for JumpListParserFactory {
@@ -106,6 +108,7 @@ impl Default for JumpListParserFactory {
             )
             .with_fields(FIELDS),
             selection: Selection::default(),
+            max_storages: DEFAULT_MAX_STORAGES,
         }
     }
 }
@@ -118,6 +121,13 @@ impl JumpListParserFactory {
     /// Reads only the Jump Lists under these folders of the evidence, recursively.
     pub fn with_folders(mut self, folders: impl IntoIterator<Item = FPathBuf>) -> Self {
         self.selection.add_folders(folders);
+        self
+    }
+
+    /// Reads automatic lists with up to `max_storages` storages, instead of 2. A raised number
+    /// costs memory: see [parse_automatic_with_max_storages](crate::parse_automatic_with_max_storages).
+    pub fn with_max_storages(mut self, max_storages: usize) -> Self {
+        self.max_storages = max_storages;
         self
     }
 
@@ -150,9 +160,10 @@ impl ArtifactParserFactory for JumpListParserFactory {
         let store = ctx.provenance_store().clone();
         let host = ctx.host().to_string();
         let acquisition = ctx.acquisition();
+        let max_storages = self.max_storages;
         // One file is read each time the pipeline has had all of the one before.
         let records = files.into_iter().flat_map(move |found| {
-            let (list, errors) = match read(fs.as_ref(), &found.path) {
+            let (list, errors) = match read(fs.as_ref(), &found.path, max_storages) {
                 Ok(list) => (list.entries, list.errors),
                 Err(e) => (Vec::new(), vec![e]),
             };
@@ -220,8 +231,8 @@ enum Origin {
 }
 
 /// The list in the file.
-fn read(fs: &dyn FileSystem, path: &FPathBuf) -> ForensicResult<JumpList> {
-    decode(load(fs, path)?, path)
+fn read(fs: &dyn FileSystem, path: &FPathBuf, max_storages: usize) -> ForensicResult<JumpList> {
+    decode(load(fs, path)?, path, max_storages)
 }
 
 /// The file's bytes, one more than a Jump List may have at most.
@@ -235,13 +246,17 @@ pub(crate) fn load(fs: &dyn FileSystem, path: &FPathBuf) -> ForensicResult<Vec<u
 }
 
 /// The list in `data`, of the kind the file's name says, or else its content.
-pub(crate) fn decode(data: Vec<u8>, path: &FPathBuf) -> ForensicResult<JumpList> {
+pub(crate) fn decode(
+    data: Vec<u8>,
+    path: &FPathBuf,
+    max_storages: usize,
+) -> ForensicResult<JumpList> {
     let automatic = match named(path) {
         Some((automatic, _)) => automatic,
         None => data.starts_with(&CFB_SIGNATURE),
     };
     if automatic {
-        let list = parse_automatic(data)?;
+        let list = parse_automatic_with_max_storages(data, max_storages)?;
         let complete = list.dest_list_complete;
         let entries = list.entries.into_iter().map(move |entry| {
             entry.map(|entry| Entry {

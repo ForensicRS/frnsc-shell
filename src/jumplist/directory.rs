@@ -9,27 +9,27 @@ use frnsc_ole::Header;
 
 use super::{ARTIFACT, MAX_JUMPLIST_ENTRIES};
 
-/// The most directory entries and storages a file may have before it is opened.
+/// The most directory entries a file may have before it is opened.
 const MAX_DIRECTORY_ENTRIES: usize = 2 * MAX_JUMPLIST_ENTRIES;
-const MAX_STORAGES: usize = 2;
 const HEADER_SIZE: usize = 512;
 /// Sector numbers from here up are markers, not sectors.
 const END_OF_CHAIN: u32 = 0xFFFF_FFFE;
 const LAST_SECTOR: u32 = 0xFFFF_FFF9;
 
 /// Passes each directory record of the compound file in `source`, `len` bytes long, to `visit`.
+/// The file may have at most `max_storages` storages.
 /// An `Err` means a read failed or there are too many entries or storages. A file that is not a
 /// compound file, or whose chain leads nowhere, ends the walk with no error.
 ///
-/// This is also a workaround for `frnsc_ole`: `OleFile::parse` builds the full path of every
-/// directory entry, repeating the names of the storages above it, so nested storages make it use
-/// memory with the square of the file's size. A Jump List has no storage: walk the directory
-/// first and refuse a file with more than a couple. Whatever cannot be walked here,
-/// `OleFile::parse` rejects. Remove the limits once frnsc-ole is fixed (tracked in the hub's
-/// `docs/backlog.md`).
+/// The limits hold down what `OleFile::parse` can be made to use. It keeps the full path of
+/// every entry, repeating the names of the storages above it: linear in the file's size, but
+/// with nested storages well over a hundred times that size. A Jump List has no storage, so a
+/// file with more than `max_storages` is refused before it is opened. Whatever
+/// cannot be walked here, `OleFile::parse` rejects.
 pub(crate) fn walk_directory<R: Read + Seek + ?Sized>(
     source: &mut R,
     len: u64,
+    max_storages: usize,
     mut visit: impl FnMut(&[u8; 128]) -> ControlFlow<()>,
 ) -> ForensicResult<()> {
     if len < HEADER_SIZE as u64 {
@@ -67,7 +67,7 @@ pub(crate) fn walk_directory<R: Read + Seek + ?Sized>(
         let (records, _) = directory.as_chunks::<128>();
         entries += records.len();
         storages += records.iter().filter(|record| record[66] == 1).count();
-        for (count, max) in [(entries, MAX_DIRECTORY_ENTRIES), (storages, MAX_STORAGES)] {
+        for (count, max) in [(entries, MAX_DIRECTORY_ENTRIES), (storages, max_storages)] {
             if count > max {
                 return Err(ForensicError::limit_exceeded(
                     ARTIFACT,

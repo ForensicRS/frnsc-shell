@@ -9,7 +9,7 @@ use forensic_rs::prelude::*;
 use frnsc_shell::{
     AutomaticDestinations, AutomaticEntry, Category, CustomDestinations, CustomEntry,
     MAX_JUMPLIST_ENTRIES, MAX_JUMPLIST_ITEMS, MAX_JUMPLIST_SIZE, MAX_LNK_SIZE, parse_automatic,
-    parse_custom, parse_destlist,
+    parse_automatic_with_max_storages, parse_custom, parse_destlist,
 };
 
 const TIME: u64 = 133_000_000_000_000_000;
@@ -503,6 +503,19 @@ fn two_storages_are_opened_and_three_are_not() {
     make_storages(&mut file, &["z"]);
     let error = parse_automatic(file).unwrap_err().to_string();
     assert!(error.contains("exceeds limit 2"), "{error}");
+}
+
+#[test]
+fn a_caller_sets_how_many_storages_are_opened() {
+    let mut file = cfb(&[("x", &[]), ("y", &[]), ("z", &[])]);
+    make_storages(&mut file, &["x", "y", "z"]);
+    let list = parse_automatic_with_max_storages(file.clone(), 3).unwrap();
+    assert!(said(&list.errors, "3 storage(s)"), "{:?}", list.errors);
+    let error = parse_automatic_with_max_storages(file.clone(), 1).unwrap_err();
+    assert!(error.to_string().contains("exceeds limit 1"), "{error}");
+    // Setting it for one call leaves the default as it was.
+    let error = parse_automatic(file).unwrap_err();
+    assert!(error.to_string().contains("exceeds limit 2"), "{error}");
 }
 
 #[test]
